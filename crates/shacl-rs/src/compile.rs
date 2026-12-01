@@ -149,7 +149,13 @@ pub(crate) fn compile(graph: &Graph) -> Compiled {
     }
     for predicate in SHAPE_LIST_PARAMETERS {
         for (_, list) in graph.with_predicate(predicate) {
-            nodes.extend(graph.list(&list).unwrap_or_default().into_iter().filter(is_node));
+            nodes.extend(
+                graph
+                    .list(&list)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(is_node),
+            );
         }
     }
     // A stable order, so reports do not depend on index internals.
@@ -213,7 +219,10 @@ impl Context<'_> {
     fn shape(&self, node: &Term) -> Shape {
         let mut properties: HashMap<String, Vec<Term>> = HashMap::new();
         for (predicate, object) in self.graph.outgoing(node) {
-            properties.entry(predicate.into_string()).or_default().push(object);
+            properties
+                .entry(predicate.into_string())
+                .or_default()
+                .push(object);
         }
         let mut builder = Builder {
             context: self,
@@ -270,7 +279,10 @@ impl Builder<'_> {
         match literal::integer_value(&value) {
             Some(n) => Some((n, value)),
             None => {
-                self.ill(format!("{} must be an integer, got {value}", local(predicate)));
+                self.ill(format!(
+                    "{} must be an integer, got {value}",
+                    local(predicate)
+                ));
                 None
             }
         }
@@ -282,7 +294,10 @@ impl Builder<'_> {
     fn boolean(&mut self, predicate: &str) -> Option<(bool, Term)> {
         let value = self.one(predicate)?;
         if literal::boolean_value(&value).is_none() {
-            self.ill(format!("{} must be a boolean, got {value}", local(predicate)));
+            self.ill(format!(
+                "{} must be a boolean, got {value}",
+                local(predicate)
+            ));
             return None;
         }
         Some((literal::is_true(&value), value))
@@ -310,7 +325,10 @@ impl Builder<'_> {
     fn list(&mut self, predicate: &str, value: &Term) -> Option<Vec<Term>> {
         let list = self.context.graph.list(value);
         if list.is_none() {
-            self.ill(format!("{} must be a well-formed list, got {value}", local(predicate)));
+            self.ill(format!(
+                "{} must be a well-formed list, got {value}",
+                local(predicate)
+            ));
         }
         list
     }
@@ -325,7 +343,10 @@ impl Builder<'_> {
 
     fn shape_list(&mut self, predicate: &str, value: &Term) -> Option<Vec<ShapeId>> {
         let members = self.list(predicate, value)?;
-        members.iter().map(|m| self.shape_id(predicate, m)).collect()
+        members
+            .iter()
+            .map(|m| self.shape_id(predicate, m))
+            .collect()
     }
 
     fn path_value(&mut self, predicate: &str, value: &Term) -> Option<Path> {
@@ -526,7 +547,9 @@ impl Builder<'_> {
         {
             let parameter = parameter.clone();
             self.unsupported.get_or_insert_with(|| {
-                format!("custom constraint components (parameter <{parameter}>) are not implemented")
+                format!(
+                    "custom constraint components (parameter <{parameter}>) are not implemented"
+                )
             });
         }
 
@@ -571,12 +594,20 @@ impl Builder<'_> {
         }
         if let Some(value) = self.one(sh::DATATYPE) {
             if let Some(datatypes) = self.iri_or_list(sh::DATATYPE, &value) {
-                self.push(sh::DATATYPE_CC, K::Datatype(datatypes), &[(sh::DATATYPE, &value)]);
+                self.push(
+                    sh::DATATYPE_CC,
+                    K::Datatype(datatypes),
+                    &[(sh::DATATYPE, &value)],
+                );
             }
         }
         if let Some(value) = self.one(sh::NODE_KIND) {
             if let Some(kinds) = self.node_kinds(&value) {
-                self.push(sh::NODE_KIND_CC, K::NodeKind(kinds), &[(sh::NODE_KIND, &value)]);
+                self.push(
+                    sh::NODE_KIND_CC,
+                    K::NodeKind(kinds),
+                    &[(sh::NODE_KIND, &value)],
+                );
             }
         }
 
@@ -592,27 +623,58 @@ impl Builder<'_> {
 
         // Value range.
         let ranges = [
-            (sh::MIN_EXCLUSIVE, sh::MIN_EXCLUSIVE_CC, RangeOp::MinExclusive),
-            (sh::MIN_INCLUSIVE, sh::MIN_INCLUSIVE_CC, RangeOp::MinInclusive),
-            (sh::MAX_EXCLUSIVE, sh::MAX_EXCLUSIVE_CC, RangeOp::MaxExclusive),
-            (sh::MAX_INCLUSIVE, sh::MAX_INCLUSIVE_CC, RangeOp::MaxInclusive),
+            (
+                sh::MIN_EXCLUSIVE,
+                sh::MIN_EXCLUSIVE_CC,
+                RangeOp::MinExclusive,
+            ),
+            (
+                sh::MIN_INCLUSIVE,
+                sh::MIN_INCLUSIVE_CC,
+                RangeOp::MinInclusive,
+            ),
+            (
+                sh::MAX_EXCLUSIVE,
+                sh::MAX_EXCLUSIVE_CC,
+                RangeOp::MaxExclusive,
+            ),
+            (
+                sh::MAX_INCLUSIVE,
+                sh::MAX_INCLUSIVE_CC,
+                RangeOp::MaxInclusive,
+            ),
         ];
         for (predicate, component, op) in ranges {
             if let Some(value) = self.one(predicate) {
                 if value.is_literal() {
-                    self.push(component, K::Range(op, value.clone()), &[(predicate, &value)]);
+                    self.push(
+                        component,
+                        K::Range(op, value.clone()),
+                        &[(predicate, &value)],
+                    );
                 } else {
-                    self.ill(format!("{} must be a literal, got {value}", local(predicate)));
+                    self.ill(format!(
+                        "{} must be a literal, got {value}",
+                        local(predicate)
+                    ));
                 }
             }
         }
 
         // Strings.
         if let Some((n, value)) = self.integer(sh::MIN_LENGTH) {
-            self.push(sh::MIN_LENGTH_CC, K::MinLength(n), &[(sh::MIN_LENGTH, &value)]);
+            self.push(
+                sh::MIN_LENGTH_CC,
+                K::MinLength(n),
+                &[(sh::MIN_LENGTH, &value)],
+            );
         }
         if let Some((n, value)) = self.integer(sh::MAX_LENGTH) {
-            self.push(sh::MAX_LENGTH_CC, K::MaxLength(n), &[(sh::MAX_LENGTH, &value)]);
+            self.push(
+                sh::MAX_LENGTH_CC,
+                K::MaxLength(n),
+                &[(sh::MAX_LENGTH, &value)],
+            );
         }
         let flags = self.one(sh::FLAGS);
         if let Some(pattern) = self.one(sh::PATTERN) {
@@ -628,7 +690,11 @@ impl Builder<'_> {
             }
         }
         if let Some((b, value)) = self.boolean(sh::SINGLE_LINE) {
-            self.push(sh::SINGLE_LINE_CC, K::SingleLine(b), &[(sh::SINGLE_LINE, &value)]);
+            self.push(
+                sh::SINGLE_LINE_CC,
+                K::SingleLine(b),
+                &[(sh::SINGLE_LINE, &value)],
+            );
         }
         if let Some(value) = self.one(sh::LANGUAGE_IN) {
             if let Some(members) = self.list(sh::LANGUAGE_IN, &value) {
@@ -636,21 +702,35 @@ impl Builder<'_> {
                 for member in &members {
                     match member {
                         Term::Literal(l) => ranges.push(l.value().to_owned()),
-                        other => self.ill(format!("sh:languageIn members must be strings, got {other}")),
+                        other => self.ill(format!(
+                            "sh:languageIn members must be strings, got {other}"
+                        )),
                     }
                 }
-                self.push(sh::LANGUAGE_IN_CC, K::LanguageIn(ranges), &[(sh::LANGUAGE_IN, &value)]);
+                self.push(
+                    sh::LANGUAGE_IN_CC,
+                    K::LanguageIn(ranges),
+                    &[(sh::LANGUAGE_IN, &value)],
+                );
             }
         }
         property_only(self, sh::UNIQUE_LANG);
         if let Some((b, value)) = self.boolean(sh::UNIQUE_LANG) {
-            self.push(sh::UNIQUE_LANG_CC, K::UniqueLang(b), &[(sh::UNIQUE_LANG, &value)]);
+            self.push(
+                sh::UNIQUE_LANG_CC,
+                K::UniqueLang(b),
+                &[(sh::UNIQUE_LANG, &value)],
+            );
         }
 
         // Lists.
         for value in self.all(sh::MEMBER_SHAPE) {
             if let Some(id) = self.shape_id(sh::MEMBER_SHAPE, &value) {
-                self.push(sh::MEMBER_SHAPE_CC, K::MemberShape(id), &[(sh::MEMBER_SHAPE, &value)]);
+                self.push(
+                    sh::MEMBER_SHAPE_CC,
+                    K::MemberShape(id),
+                    &[(sh::MEMBER_SHAPE, &value)],
+                );
             }
         }
         if let Some((n, value)) = self.integer(sh::MIN_LIST_LENGTH) {
@@ -690,7 +770,11 @@ impl Builder<'_> {
             (sh::DISJOINT, sh::DISJOINT_CC, K::Disjoint),
             (sh::SUBSET_OF, sh::SUBSET_OF_CC, K::SubsetOf),
             (sh::LESS_THAN, sh::LESS_THAN_CC, K::LessThan),
-            (sh::LESS_THAN_OR_EQUALS, sh::LESS_THAN_OR_EQUALS_CC, K::LessThanOrEquals),
+            (
+                sh::LESS_THAN_OR_EQUALS,
+                sh::LESS_THAN_OR_EQUALS_CC,
+                K::LessThanOrEquals,
+            ),
         ];
         for (predicate, component, kind) in pairs {
             for value in self.all(predicate) {
@@ -811,12 +895,14 @@ impl Builder<'_> {
             let by_types = is_iri(&closed, sh::BY_TYPES);
             let active = by_types || literal::is_true(&closed);
             if !by_types && literal::boolean_value(&closed).is_none() {
-                self.ill(format!("sh:closed must be a boolean or sh:ByTypes, got {closed}"));
+                self.ill(format!(
+                    "sh:closed must be a boolean or sh:ByTypes, got {closed}"
+                ));
             }
             let mut ignored = HashSet::new();
             if let Some(list) = &ignored_list {
-                if let Some(members) = self.iri_or_list(sh::IGNORED_PROPERTIES, list) {
-                    ignored.extend(members);
+                for member in self.list(sh::IGNORED_PROPERTIES, list).unwrap_or_default() {
+                    ignored.extend(self.iri(sh::IGNORED_PROPERTIES, &member));
                 }
             }
             if active {
@@ -843,7 +929,11 @@ impl Builder<'_> {
 
         // Others.
         for value in self.all(sh::HAS_VALUE) {
-            self.push(sh::HAS_VALUE_CC, K::HasValue(value.clone()), &[(sh::HAS_VALUE, &value)]);
+            self.push(
+                sh::HAS_VALUE_CC,
+                K::HasValue(value.clone()),
+                &[(sh::HAS_VALUE, &value)],
+            );
         }
         if let Some(value) = self.one(sh::IN) {
             if let Some(members) = self.list(sh::IN, &value) {
@@ -853,7 +943,11 @@ impl Builder<'_> {
         for value in self.all(sh::ROOT_CLASS) {
             if let Some(classes) = self.iri_or_list(sh::ROOT_CLASS, &value) {
                 let classes = classes.into_iter().map(Term::from).collect();
-                self.push(sh::ROOT_CLASS_CC, K::RootClass(classes), &[(sh::ROOT_CLASS, &value)]);
+                self.push(
+                    sh::ROOT_CLASS_CC,
+                    K::RootClass(classes),
+                    &[(sh::ROOT_CLASS, &value)],
+                );
             }
         }
         for value in self.all(sh::UNIQUE_VALUES_FOR) {

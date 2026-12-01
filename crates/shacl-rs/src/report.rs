@@ -116,14 +116,22 @@ impl ValidationResult {
     fn sort_key(&self) -> (String, String, String, String, String) {
         (
             self.focus_node.to_string(),
-            self.result_path.as_ref().map(Path::to_string).unwrap_or_default(),
+            self.result_path
+                .as_ref()
+                .map(Path::to_string)
+                .unwrap_or_default(),
             self.source_constraint_component.as_str().to_owned(),
             self.value.as_ref().map(Term::to_string).unwrap_or_default(),
             self.source_shape.to_string(),
         )
     }
 
-    fn write_rdf(&self, node: BlankNode, triples: &mut Vec<Triple>, fresh: &mut dyn FnMut() -> BlankNode) {
+    fn write_rdf(
+        &self,
+        node: BlankNode,
+        triples: &mut Vec<Triple>,
+        fresh: &mut dyn FnMut() -> BlankNode,
+    ) {
         // Path and detail structures go after the result's own triples, so
         // each subject's triples stay together.
         let mut nested = Vec::new();

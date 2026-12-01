@@ -60,7 +60,11 @@ impl Exact {
         let int = int.trim_start_matches('0').to_owned();
         let frac = frac.trim_end_matches('0').to_owned();
         let negative = negative && !(int.is_empty() && frac.is_empty());
-        Some(Self { negative, int, frac })
+        Some(Self {
+            negative,
+            int,
+            frac,
+        })
     }
 
     fn cmp_magnitude(&self, other: &Self) -> Ordering {
@@ -76,7 +80,11 @@ impl Exact {
             "{}{}.{}",
             if self.negative { "-" } else { "" },
             if self.int.is_empty() { "0" } else { &self.int },
-            if self.frac.is_empty() { "0" } else { &self.frac }
+            if self.frac.is_empty() {
+                "0"
+            } else {
+                &self.frac
+            }
         );
         text.parse().unwrap_or(f64::NAN)
     }
@@ -86,7 +94,11 @@ impl Exact {
         if !self.frac.is_empty() {
             return None;
         }
-        let magnitude: i128 = if self.int.is_empty() { 0 } else { self.int.parse().ok()? };
+        let magnitude: i128 = if self.int.is_empty() {
+            0
+        } else {
+            self.int.parse().ok()?
+        };
         Some(if self.negative { -magnitude } else { magnitude })
     }
 }
@@ -197,8 +209,12 @@ fn value_of(literal: &Literal) -> Result<Option<Value>, ()> {
     }
     match datatype {
         xsd::STRING => Ok(Some(Value::String(lexical.to_owned()))),
-        xsd::DECIMAL => Exact::parse(lexical, true).map(|v| Some(Value::Exact(v))).ok_or(()),
-        xsd::DOUBLE => parse_float(lexical).map(|v| Some(Value::Double(v))).ok_or(()),
+        xsd::DECIMAL => Exact::parse(lexical, true)
+            .map(|v| Some(Value::Exact(v)))
+            .ok_or(()),
+        xsd::DOUBLE => parse_float(lexical)
+            .map(|v| Some(Value::Double(v)))
+            .ok_or(()),
         xsd::FLOAT => parse_float(lexical)
             .map(|v| Some(Value::Float(v as f32)))
             .ok_or(()),
@@ -220,7 +236,9 @@ fn value_of(literal: &Literal) -> Result<Option<Value>, ()> {
         xsd::YEAR_MONTH_DURATION => {
             parsed::<xs::YearMonthDuration>(lexical, |v| Value::Duration(v.into()))
         }
-        xsd::DAY_TIME_DURATION => parsed::<xs::DayTimeDuration>(lexical, |v| Value::Duration(v.into())),
+        xsd::DAY_TIME_DURATION => {
+            parsed::<xs::DayTimeDuration>(lexical, |v| Value::Duration(v.into()))
+        }
         xsd::G_YEAR => checked::<xs::GYear>(lexical),
         xsd::G_MONTH => checked::<xs::GMonth>(lexical),
         xsd::G_DAY => checked::<xs::GDay>(lexical),
@@ -252,7 +270,10 @@ pub fn compare(a: &Term, b: &Term) -> Option<Ordering> {
     let b = value_of(b).ok()??;
     match (&a, &b) {
         (Value::Exact(x), Value::Exact(y)) => Some(x.cmp(y)),
-        (Value::Exact(_) | Value::Float(_) | Value::Double(_), Value::Exact(_) | Value::Float(_) | Value::Double(_)) => {
+        (
+            Value::Exact(_) | Value::Float(_) | Value::Double(_),
+            Value::Exact(_) | Value::Float(_) | Value::Double(_),
+        ) => {
             let wide = |v: &Value| match v {
                 Value::Exact(e) => e.to_f64(),
                 Value::Float(f) => f64::from(*f),
@@ -350,7 +371,10 @@ mod tests {
 
     #[test]
     fn integer_validity_does_not_depend_on_machine_width() {
-        assert!(!ill("123456789012345678901234567890123456789012345", xsd::INTEGER));
+        assert!(!ill(
+            "123456789012345678901234567890123456789012345",
+            xsd::INTEGER
+        ));
         assert!(!ill("-0", xsd::NON_NEGATIVE_INTEGER));
         assert!(ill("300", xsd::BYTE));
         assert!(ill("c", xsd::BYTE));
@@ -381,10 +405,22 @@ mod tests {
     fn ordering_follows_sparql() {
         use Ordering::*;
         let cmp = |a: &Term, b: &Term| compare(a, b);
-        assert_eq!(cmp(&typed("2", xsd::INTEGER), &typed("10", xsd::INTEGER)), Some(Less));
-        assert_eq!(cmp(&typed("-2", xsd::INTEGER), &typed("-10", xsd::INTEGER)), Some(Greater));
-        assert_eq!(cmp(&typed("1.50", xsd::DECIMAL), &typed("1.5", xsd::DECIMAL)), Some(Equal));
-        assert_eq!(cmp(&typed("1", xsd::INTEGER), &typed("1.5", xsd::DOUBLE)), Some(Less));
+        assert_eq!(
+            cmp(&typed("2", xsd::INTEGER), &typed("10", xsd::INTEGER)),
+            Some(Less)
+        );
+        assert_eq!(
+            cmp(&typed("-2", xsd::INTEGER), &typed("-10", xsd::INTEGER)),
+            Some(Greater)
+        );
+        assert_eq!(
+            cmp(&typed("1.50", xsd::DECIMAL), &typed("1.5", xsd::DECIMAL)),
+            Some(Equal)
+        );
+        assert_eq!(
+            cmp(&typed("1", xsd::INTEGER), &typed("1.5", xsd::DOUBLE)),
+            Some(Less)
+        );
         assert_eq!(
             cmp(
                 &typed("99999999999999999999999999999999999999999", xsd::INTEGER),
@@ -392,10 +428,22 @@ mod tests {
             ),
             Some(Greater)
         );
-        assert_eq!(cmp(&typed("a", xsd::STRING), &typed("b", xsd::STRING)), Some(Less));
-        assert_eq!(cmp(&typed("1", xsd::INTEGER), &typed("a", xsd::STRING)), None);
-        assert_eq!(cmp(&typed("NaN", xsd::DOUBLE), &typed("1", xsd::INTEGER)), None);
-        assert_eq!(cmp(&typed("x", xsd::INTEGER), &typed("1", xsd::INTEGER)), None);
+        assert_eq!(
+            cmp(&typed("a", xsd::STRING), &typed("b", xsd::STRING)),
+            Some(Less)
+        );
+        assert_eq!(
+            cmp(&typed("1", xsd::INTEGER), &typed("a", xsd::STRING)),
+            None
+        );
+        assert_eq!(
+            cmp(&typed("NaN", xsd::DOUBLE), &typed("1", xsd::INTEGER)),
+            None
+        );
+        assert_eq!(
+            cmp(&typed("x", xsd::INTEGER), &typed("1", xsd::INTEGER)),
+            None
+        );
         // A dateTime without a timezone is only comparable with one that has a
         // timezone when they are more than 14 hours apart.
         assert_eq!(

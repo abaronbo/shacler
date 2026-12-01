@@ -282,3 +282,73 @@ impl IntoIterator for TermSet {
         self.items.into_iter()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::parse_turtle;
+
+    fn graph(body: &str) -> Graph {
+        parse_turtle(&format!("@prefix ex: <http://ex/> .\n{body}"), None).unwrap()
+    }
+
+    fn ex(local: &str) -> Term {
+        named(&format!("http://ex/{local}")).into()
+    }
+
+    #[test]
+    fn reads_well_formed_lists() {
+        let g = graph("ex:a ex:list ( 1 ex:b 'c' ) . ex:e ex:list () .");
+        let head = g.object(&ex("a"), "http://ex/list").unwrap();
+        let members = g.list(&head).unwrap();
+        assert_eq!(members.len(), 3);
+        assert_eq!(members[1], ex("b"));
+        let empty = g.object(&ex("e"), "http://ex/list").unwrap();
+        assert_eq!(g.list(&empty), Some(Vec::new()));
+    }
+
+    #[test]
+    fn rejects_broken_lists() {
+        let g = graph(
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+             ex:noRest rdf:first 1 .
+             ex:twoFirsts rdf:first 1, 2 ; rdf:rest rdf:nil .
+             ex:loop rdf:first 1 ; rdf:rest ex:loop .
+             ex:plain ex:p 1 .",
+        );
+        for node in ["noRest", "twoFirsts", "loop", "plain"] {
+            assert_eq!(g.list(&ex(node)), None, "{node}");
+        }
+        assert_eq!(
+            g.list(&Term::Literal(Literal::new_simple_literal("x"))),
+            None
+        );
+    }
+
+    #[test]
+    fn finds_reifiers_written_as_annotations_or_triple_terms() {
+        let g = graph(
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+             ex:a ex:p 1 {| ex:source ex:doc |} .
+             ex:r rdf:reifies <<( ex:a ex:p 1 )>> .",
+        );
+        let one = Term::Literal(Literal::new_typed_literal(
+            "1",
+            named("http://www.w3.org/2001/XMLSchema#integer"),
+        ));
+        let reifiers = g.reifiers(&ex("a"), &named("http://ex/p"), &one);
+        assert_eq!(reifiers.len(), 2);
+        assert!(reifiers.contains(&ex("r")));
+        assert!(g.reifiers(&ex("a"), &named("http://ex/q"), &one).is_empty());
+    }
+
+    #[test]
+    fn lookups_ignore_terms_that_cannot_be_subjects() {
+        let g = graph("ex:a ex:p 'x' .");
+        let literal = Term::Literal(Literal::new_simple_literal("x"));
+        assert!(g.objects(&literal, "http://ex/p").is_empty());
+        assert!(g.outgoing(&literal).is_empty());
+        assert_eq!(g.subjects("http://ex/p", &literal), vec![ex("a")]);
+        assert_eq!(g.nodes().len(), 2);
+    }
+}

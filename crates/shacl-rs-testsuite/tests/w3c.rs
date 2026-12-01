@@ -30,7 +30,9 @@ fn main() {
                     "this test passes now: remove it from ignored.toml",
                 )),
                 Outcome::Pass => Ok(()),
-                Outcome::Fail(message) | Outcome::Unsupported(message) => Err(Failed::from(message)),
+                Outcome::Fail(message) | Outcome::Unsupported(message) => {
+                    Err(Failed::from(message))
+                }
             })
             .with_ignored_flag(ignored)
         })

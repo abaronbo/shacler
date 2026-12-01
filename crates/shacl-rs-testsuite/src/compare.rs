@@ -10,9 +10,9 @@
 use std::collections::{HashMap, HashSet};
 
 use oxrdf::dataset::CanonicalizationAlgorithm;
+use shacl_rs::Path;
 use shacl_rs::rdf::{BlankNode, Graph, NamedNode, NamedOrBlankNode, Term, Triple, named};
 use shacl_rs::vocab::{rdf, sh};
-use shacl_rs::Path;
 
 /// Result properties that take part in the comparison, besides
 /// `sh:resultPath` and `sh:resultMessage`, which get special treatment.
@@ -64,7 +64,11 @@ pub fn normalize(graph: &Graph, report: &Term, keep_messages: &HashSet<Term>) ->
     ));
     let conforms = graph.objects(report, sh::CONFORMS);
     for value in &conforms {
-        triples.push(Triple::new(report_node.clone(), named(sh::CONFORMS), skolem(value)));
+        triples.push(Triple::new(
+            report_node.clone(),
+            named(sh::CONFORMS),
+            skolem(value),
+        ));
     }
     for value in graph.objects(report, sh::CONFORMANCE_DISALLOWS) {
         triples.push(Triple::new(
@@ -77,7 +81,11 @@ pub fn normalize(graph: &Graph, report: &Term, keep_messages: &HashSet<Term>) ->
     for result in graph.objects(report, sh::RESULT) {
         let node = fresh();
         let mut fields = Vec::new();
-        triples.push(Triple::new(report_node.clone(), named(sh::RESULT), node.clone()));
+        triples.push(Triple::new(
+            report_node.clone(),
+            named(sh::RESULT),
+            node.clone(),
+        ));
         triples.push(Triple::new(
             node.clone(),
             named(rdf::TYPE),
@@ -198,7 +206,9 @@ pub fn compare(expected: &Normalized, actual: &Normalized) -> Result<(), String>
         out.push_str(&format!("  unexpected: {record}\n"));
     }
     if missing.is_empty() && unexpected.is_empty() && expected.conforms == actual.conforms {
-        out.push_str("  the results match field by field; the graphs differ in blank-node structure\n");
+        out.push_str(
+            "  the results match field by field; the graphs differ in blank-node structure\n",
+        );
     }
     Err(out)
 }

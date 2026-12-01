@@ -31,7 +31,10 @@ const RESULT: &str = "[ a sh:ValidationResult ; sh:focusNode ex:a ; sh:value 1 ;
     sh:sourceConstraintComponent sh:ClassConstraintComponent ; sh:sourceShape ex:S ]";
 
 fn with_results(conforms: bool, results: &[&str]) -> String {
-    let results: String = results.iter().map(|r| format!("; sh:result {r} ")).collect();
+    let results: String = results
+        .iter()
+        .map(|r| format!("; sh:result {r} "))
+        .collect();
     format!("[] a sh:ValidationReport ; sh:conforms {conforms} {results} .")
 }
 
@@ -56,17 +59,50 @@ fn rejects_real_differences() {
         ("no results", with_results(false, &[])),
         ("conforms flipped", with_results(true, &[RESULT])),
         ("duplicate result", with_results(false, &[RESULT, RESULT])),
-        ("other value", with_results(false, &[&RESULT.replace("sh:value 1", "sh:value 2")])),
-        ("value missing", with_results(false, &[&RESULT.replace("sh:value 1 ;", "")])),
-        ("other focus node", with_results(false, &[&RESULT.replace("ex:a", "ex:b")])),
-        ("other severity", with_results(false, &[&RESULT.replace("sh:Violation", "sh:Warning")])),
-        ("other component", with_results(false, &[&RESULT.replace("Class", "Datatype")])),
-        ("other shape", with_results(false, &[&RESULT.replace("ex:S", "ex:T")])),
-        ("other path", with_results(false, &[&RESULT.replace("sh:inversePath", "sh:zeroOrMorePath")])),
-        ("path missing", with_results(false, &[&RESULT.replace("sh:resultPath [ sh:inversePath ex:p ] ;", "")])),
+        (
+            "other value",
+            with_results(false, &[&RESULT.replace("sh:value 1", "sh:value 2")]),
+        ),
+        (
+            "value missing",
+            with_results(false, &[&RESULT.replace("sh:value 1 ;", "")]),
+        ),
+        (
+            "other focus node",
+            with_results(false, &[&RESULT.replace("ex:a", "ex:b")]),
+        ),
+        (
+            "other severity",
+            with_results(false, &[&RESULT.replace("sh:Violation", "sh:Warning")]),
+        ),
+        (
+            "other component",
+            with_results(false, &[&RESULT.replace("Class", "Datatype")]),
+        ),
+        (
+            "other shape",
+            with_results(false, &[&RESULT.replace("ex:S", "ex:T")]),
+        ),
+        (
+            "other path",
+            with_results(
+                false,
+                &[&RESULT.replace("sh:inversePath", "sh:zeroOrMorePath")],
+            ),
+        ),
+        (
+            "path missing",
+            with_results(
+                false,
+                &[&RESULT.replace("sh:resultPath [ sh:inversePath ex:p ] ;", "")],
+            ),
+        ),
     ];
     for (name, actual) in variants {
-        assert!(check(&expected, &actual).is_err(), "{name} should be rejected");
+        assert!(
+            check(&expected, &actual).is_err(),
+            "{name} should be rejected"
+        );
     }
 }
 
@@ -97,5 +133,8 @@ fn blank_focus_nodes_must_be_the_same_node() {
     let a = normalize(&graph, &named("http://ex/A").into(), &keep);
     let b = normalize(&graph, &named("http://ex/B").into(), &keep);
     assert!(compare(&a, &a).is_ok());
-    assert!(compare(&a, &b).is_err(), "a different blank focus node must not match");
+    assert!(
+        compare(&a, &b).is_err(),
+        "a different blank focus node must not match"
+    );
 }

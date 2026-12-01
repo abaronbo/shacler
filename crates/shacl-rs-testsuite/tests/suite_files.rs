@@ -31,12 +31,21 @@ fn every_turtle_file_parses() {
     assert!(files.len() > 500, "only {} Turtle files found", files.len());
     let mut errors = Vec::new();
     for file in &files {
-        let rel = file.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+        let rel = file
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
         if let Err(e) = parse_file(file, &format!("{BASE}{rel}")) {
             errors.push(e);
         }
     }
-    assert!(errors.is_empty(), "{} files failed to parse:\n{}", errors.len(), errors.join("\n"));
+    assert!(
+        errors.is_empty(),
+        "{} files failed to parse:\n{}",
+        errors.len(),
+        errors.join("\n")
+    );
 }
 
 #[test]

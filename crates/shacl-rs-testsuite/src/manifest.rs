@@ -165,5 +165,6 @@ impl Loader {
 /// Parses a Turtle file with the given base IRI.
 pub fn parse_file(path: &Path, base_iri: &str) -> Result<Graph, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    shacl_rs::io::parse_turtle(&text, Some(base_iri)).map_err(|e| format!("{}: {e}", path.display()))
+    shacl_rs::io::parse_turtle(&text, Some(base_iri))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }

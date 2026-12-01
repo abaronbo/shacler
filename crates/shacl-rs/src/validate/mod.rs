@@ -5,6 +5,7 @@ mod components;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use crate::Options;
 use crate::error::{Failure, FailureKind};
 use crate::ir::{Compiled, Constraint, Expr, Problem, Shape, ShapeId, Target};
 use crate::literal;
@@ -12,7 +13,6 @@ use crate::path::Path;
 use crate::rdf::{Graph, NamedNode, Term, TermSet, named};
 use crate::report::{ValidationReport, ValidationResult};
 use crate::vocab::{rdf, rdfs, sh};
-use crate::Options;
 
 /// Result type inside a run.
 pub(crate) type Check<T = ()> = Result<T, Failure>;
@@ -123,9 +123,10 @@ fn problem_failure(problem: &Problem) -> Failure {
 
 impl<'a> Run<'a> {
     fn new(data: &'a Graph, shapes: &'a Compiled, options: &'a Options) -> Self {
-        let disallowed = options.conformance_disallows.clone().unwrap_or_else(|| {
-            vec![named(sh::VIOLATION), named(sh::WARNING), named(sh::INFO)]
-        });
+        let disallowed = options
+            .conformance_disallows
+            .clone()
+            .unwrap_or_else(|| vec![named(sh::VIOLATION), named(sh::WARNING), named(sh::INFO)]);
         let mut explicit_targets: HashMap<ShapeId, Vec<Term>> = HashMap::new();
         for (node, shape) in data.with_predicate(sh::SHAPE) {
             if let Some(id) = shapes.by_node.get(&shape) {
@@ -159,8 +160,8 @@ impl<'a> Run<'a> {
         let shape = &shapes.shapes[id];
         if !self.targets_in_progress.insert(id) {
             return Err(fail(
-                    FailureKind::UnsupportedRecursion,
-                    "the targets of this shape depend on themselves",
+                FailureKind::UnsupportedRecursion,
+                "the targets of this shape depend on themselves",
             )
             .located(&shape.node, None));
         }
@@ -189,12 +190,18 @@ impl<'a> Run<'a> {
             match target {
                 Target::Node(expr) => nodes.extend(self.eval(expr, None)?),
                 Target::Class(class) => nodes.extend(self.instances_of(class)),
-                Target::SubjectsOf(p) => {
-                    nodes.extend(self.data.with_predicate(p.as_str()).into_iter().map(|(s, _)| s))
-                }
-                Target::ObjectsOf(p) => {
-                    nodes.extend(self.data.with_predicate(p.as_str()).into_iter().map(|(_, o)| o))
-                }
+                Target::SubjectsOf(p) => nodes.extend(
+                    self.data
+                        .with_predicate(p.as_str())
+                        .into_iter()
+                        .map(|(s, _)| s),
+                ),
+                Target::ObjectsOf(p) => nodes.extend(
+                    self.data
+                        .with_predicate(p.as_str())
+                        .into_iter()
+                        .map(|(_, o)| o),
+                ),
                 Target::Where(filter) => {
                     for node in self.data.nodes() {
                         if self.conforms(*filter, &node, true)? {
@@ -332,8 +339,11 @@ impl<'a> Run<'a> {
         let shape = &shapes.shapes[id];
         if self.depth >= self.options.max_depth {
             return Err(fail(
-                    FailureKind::ResourceLimit,
-                    format!("shapes are nested more than {} levels deep", self.options.max_depth),
+                FailureKind::ResourceLimit,
+                format!(
+                    "shapes are nested more than {} levels deep",
+                    self.options.max_depth
+                ),
             )
             .located(&shape.node, Some(focus)));
         }

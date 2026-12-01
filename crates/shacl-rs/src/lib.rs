@@ -130,7 +130,11 @@ impl Shapes {
 ///
 /// `Err` is a SHACL failure: validation could not be carried out, so there is
 /// no report and the data is neither conforming nor non-conforming.
-pub fn validate(data: &Graph, shapes: &Shapes, options: &Options) -> Result<ValidationReport, Failure> {
+pub fn validate(
+    data: &Graph,
+    shapes: &Shapes,
+    options: &Options,
+) -> Result<ValidationReport, Failure> {
     validate::validate(data, &shapes.compiled, options)
 }
 

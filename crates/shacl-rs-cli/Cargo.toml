@@ -14,5 +14,8 @@ path = "src/main.rs"
 shacl-rs.workspace = true
 clap.workspace = true
 
+[dev-dependencies]
+shacl-rs.workspace = true
+
 [lints]
 workspace = true

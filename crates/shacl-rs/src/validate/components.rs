@@ -49,7 +49,9 @@ impl Run<'_> {
         match &cx.constraint.kind {
             K::Node(shape) => self.each_value_conforms(cx, sink, *shape, false, true),
             K::Not(shape) => self.each_value_conforms(cx, sink, *shape, true, false),
-            K::And(shapes) => self.each_value_counts(cx, sink, shapes, false, |n| n == shapes.len()),
+            K::And(shapes) => {
+                self.each_value_counts(cx, sink, shapes, false, |n| n == shapes.len())
+            }
             K::Or(shapes) => self.each_value_counts(cx, sink, shapes, false, |n| n > 0),
             K::Xone(shapes) => self.each_value_counts(cx, sink, shapes, true, |n| n == 1),
             K::Property(shape) => self.property(cx, sink, *shape),
@@ -181,7 +183,13 @@ impl Run<'_> {
 
     /// `sh:reifierShape`: every reifier of the triple (focus, path, value)
     /// must conform, and with `sh:reificationRequired` there must be one.
-    fn reifier(&mut self, cx: &Context<'_>, sink: &mut Sink<'_>, shape: ShapeId, required: bool) -> Check {
+    fn reifier(
+        &mut self,
+        cx: &Context<'_>,
+        sink: &mut Sink<'_>,
+        shape: ShapeId,
+        required: bool,
+    ) -> Check {
         let Some(Path::Predicate(predicate)) = &cx.shape.path else {
             return Ok(());
         };
@@ -243,11 +251,14 @@ impl Run<'_> {
         }
 
         match &cx.constraint.kind {
-            K::Class(classes) => each_value!(|v| !v.is_literal()
-                && classes.iter().any(|c| self.is_instance_of(v, c))),
+            K::Class(classes) => {
+                each_value!(|v| !v.is_literal() && classes.iter().any(|c| self.is_instance_of(v, c)))
+            }
             K::Datatype(datatypes) => each_value!(|v| match v {
                 Term::Literal(l) => {
-                    datatypes.iter().any(|d| d.as_str() == l.datatype().as_str())
+                    datatypes
+                        .iter()
+                        .any(|d| d.as_str() == l.datatype().as_str())
                         && !literal::is_ill_typed(l)
                 }
                 _ => false,
@@ -269,7 +280,9 @@ impl Run<'_> {
                 let order = literal::compare(bound, v);
                 match op {
                     RangeOp::MinExclusive => order == Some(Ordering::Less),
-                    RangeOp::MinInclusive => matches!(order, Some(Ordering::Less | Ordering::Equal)),
+                    RangeOp::MinInclusive => {
+                        matches!(order, Some(Ordering::Less | Ordering::Equal))
+                    }
                     RangeOp::MaxExclusive => order == Some(Ordering::Greater),
                     RangeOp::MaxInclusive => {
                         matches!(order, Some(Ordering::Greater | Ordering::Equal))
@@ -277,10 +290,16 @@ impl Run<'_> {
                 }
             }),
 
-            K::MinLength(n) => each_value!(|v| literal::str_value(v)
-                .is_some_and(|s| s.chars().count() as i128 >= *n)),
-            K::MaxLength(n) => each_value!(|v| literal::str_value(v)
-                .is_some_and(|s| s.chars().count() as i128 <= *n)),
+            K::MinLength(n) => {
+                each_value!(
+                    |v| literal::str_value(v).is_some_and(|s| s.chars().count() as i128 >= *n)
+                )
+            }
+            K::MaxLength(n) => {
+                each_value!(
+                    |v| literal::str_value(v).is_some_and(|s| s.chars().count() as i128 <= *n)
+                )
+            }
             K::Pattern(regex) => {
                 each_value!(|v| literal::str_value(v).is_some_and(|s| regex.is_match(s)))
             }
@@ -306,7 +325,9 @@ impl Run<'_> {
                     let mut counts: Vec<(String, usize)> = Vec::new();
                     for v in cx.values {
                         let Term::Literal(l) = v else { continue };
-                        let Some(language) = l.language() else { continue };
+                        let Some(language) = l.language() else {
+                            continue;
+                        };
                         let key = match l.direction() {
                             Some(direction) => {
                                 format!("{}--{direction}", language.to_ascii_lowercase())
@@ -441,7 +462,8 @@ impl Run<'_> {
     ) -> Check<i128> {
         let mut count = 0;
         for v in values {
-            if self.conforms(shape, v, negative)? && self.count_conforming(siblings, v, true)? == 0 {
+            if self.conforms(shape, v, negative)? && self.count_conforming(siblings, v, true)? == 0
+            {
                 count += 1;
             }
         }
@@ -472,7 +494,10 @@ impl Run<'_> {
                 queue.extend(graph.objects(&current, rdfs::SUB_CLASS_OF));
                 queue.extend(graph.subjects(sh::TARGET_CLASS, &current));
             }
-            if types.iter().any(|t| self.shapes.node_shape_types.contains(t)) {
+            if types
+                .iter()
+                .any(|t| self.shapes.node_shape_types.contains(t))
+            {
                 queue.extend(graph.objects(&current, sh::NODE));
             }
         }

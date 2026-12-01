@@ -53,7 +53,9 @@ impl Path {
             if members.len() < 2 {
                 return Err(format!("sequence path {node} needs at least two members"));
             }
-            found.push(Self::Sequence(Self::parse_members(graph, &members, active)?));
+            found.push(Self::Sequence(Self::parse_members(
+                graph, &members, active,
+            )?));
         }
         let alternatives = graph.objects(node, sh::ALTERNATIVE_PATH);
         if !alternatives.is_empty() {
@@ -64,9 +66,13 @@ impl Path {
                 .list(list)
                 .ok_or_else(|| format!("sh:alternativePath of {node} is not a well-formed list"))?;
             if members.len() < 2 {
-                return Err(format!("alternative path {node} needs at least two members"));
+                return Err(format!(
+                    "alternative path {node} needs at least two members"
+                ));
             }
-            found.push(Self::Alternative(Self::parse_members(graph, &members, active)?));
+            found.push(Self::Alternative(Self::parse_members(
+                graph, &members, active,
+            )?));
         }
         type Wrap = fn(Box<Path>) -> Path;
         let unary: [(&str, Wrap); 4] = [
@@ -91,7 +97,9 @@ impl Path {
         match (found.next(), found.next()) {
             (Some(path), None) => Ok(path),
             (None, _) => Err(format!("{node} is not a property path")),
-            (Some(_), Some(_)) => Err(format!("{node} matches more than one kind of property path")),
+            (Some(_), Some(_)) => Err(format!(
+                "{node} matches more than one kind of property path"
+            )),
         }
     }
 
@@ -200,7 +208,11 @@ impl Path {
     ///
     /// Blank nodes are fresh, so the result is a deep copy of the path as it
     /// appeared in the shapes graph.
-    pub fn write_rdf(&self, triples: &mut Vec<Triple>, fresh: &mut dyn FnMut() -> BlankNode) -> Term {
+    pub fn write_rdf(
+        &self,
+        triples: &mut Vec<Triple>,
+        fresh: &mut dyn FnMut() -> BlankNode,
+    ) -> Term {
         match self {
             Self::Predicate(p) => Term::NamedNode(p.clone()),
             Self::Sequence(parts) => Self::write_list(parts, triples, fresh),
@@ -211,9 +223,15 @@ impl Path {
                 Term::BlankNode(node)
             }
             Self::Inverse(inner) => Self::write_unary(sh::INVERSE_PATH, inner, triples, fresh),
-            Self::ZeroOrMore(inner) => Self::write_unary(sh::ZERO_OR_MORE_PATH, inner, triples, fresh),
-            Self::OneOrMore(inner) => Self::write_unary(sh::ONE_OR_MORE_PATH, inner, triples, fresh),
-            Self::ZeroOrOne(inner) => Self::write_unary(sh::ZERO_OR_ONE_PATH, inner, triples, fresh),
+            Self::ZeroOrMore(inner) => {
+                Self::write_unary(sh::ZERO_OR_MORE_PATH, inner, triples, fresh)
+            }
+            Self::OneOrMore(inner) => {
+                Self::write_unary(sh::ONE_OR_MORE_PATH, inner, triples, fresh)
+            }
+            Self::ZeroOrOne(inner) => {
+                Self::write_unary(sh::ZERO_OR_ONE_PATH, inner, triples, fresh)
+            }
         }
     }
 
@@ -284,7 +302,8 @@ mod tests {
     use super::*;
     use crate::io::parse_turtle;
 
-    const PREFIXES: &str = "@prefix ex: <http://ex/> . @prefix sh: <http://www.w3.org/ns/shacl#> .\n";
+    const PREFIXES: &str =
+        "@prefix ex: <http://ex/> . @prefix sh: <http://www.w3.org/ns/shacl#> .\n";
 
     fn graph(body: &str) -> Graph {
         parse_turtle(&format!("{PREFIXES}{body}"), None).unwrap()
@@ -317,7 +336,10 @@ mod tests {
         assert_eq!(names(&path_of(&g, "S").eval(&g, &ex("a"))), ["c"]);
         // Inverse of a sequence: q backwards first, then p backwards.
         assert_eq!(names(&path_of(&g, "I").eval(&g, &ex("c"))), ["a", "x"]);
-        assert_eq!(names(&path_of(&g, "S").eval_inverse(&g, &ex("c"))), ["a", "x"]);
+        assert_eq!(
+            names(&path_of(&g, "S").eval_inverse(&g, &ex("c"))),
+            ["a", "x"]
+        );
     }
 
     #[test]
@@ -328,8 +350,14 @@ mod tests {
              ex:Plus sh:path [ sh:oneOrMorePath ex:p ] .
              ex:Opt sh:path [ sh:zeroOrOnePath ex:p ] .",
         );
-        assert_eq!(names(&path_of(&g, "Star").eval(&g, &ex("a"))), ["a", "b", "c"]);
-        assert_eq!(names(&path_of(&g, "Plus").eval(&g, &ex("a"))), ["a", "b", "c"]);
+        assert_eq!(
+            names(&path_of(&g, "Star").eval(&g, &ex("a"))),
+            ["a", "b", "c"]
+        );
+        assert_eq!(
+            names(&path_of(&g, "Plus").eval(&g, &ex("a"))),
+            ["a", "b", "c"]
+        );
         assert_eq!(names(&path_of(&g, "Opt").eval(&g, &ex("a"))), ["a", "b"]);
         // A node that is not in the graph still reaches itself with zero steps.
         assert_eq!(names(&path_of(&g, "Star").eval(&g, &ex("zz"))), ["zz"]);
@@ -357,7 +385,10 @@ mod tests {
         );
         for shape in ["One", "Two", "Lit", "Loop"] {
             let node = g.object(&ex(shape), sh::PATH).unwrap();
-            assert!(Path::parse(&g, &node).is_err(), "{shape} should be rejected");
+            assert!(
+                Path::parse(&g, &node).is_err(),
+                "{shape} should be rejected"
+            );
         }
     }
 
