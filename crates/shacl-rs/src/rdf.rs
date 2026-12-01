@@ -1,0 +1,276 @@
+//! RDF terms and the in-memory graph the engine works on.
+//!
+//! This is the only module that names `oxrdf`. Everything else imports terms
+//! and [`Graph`] from here, takes predicates as plain IRI strings, and never
+//! sees oxrdf's borrowed `*Ref` types. That keeps the planned oxrdf 0.6
+//! upgrade (which removes those types) local to this file.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::sync::Arc;
+
+use oxrdf::{Dataset, GraphNameRef, NamedNodeRef, NamedOrBlankNodeRef, TermRef};
+
+pub use oxrdf::{BaseDirection, BlankNode, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
+
+/// An immutable RDF graph with indexed lookups.
+///
+/// Cloning is cheap: the triples are shared.
+#[derive(Clone, Default)]
+pub struct Graph {
+    ds: Arc<Dataset>,
+}
+
+impl fmt::Debug for Graph {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Graph({} triples)", self.len())
+    }
+}
+
+impl FromIterator<Triple> for Graph {
+    fn from_iter<I: IntoIterator<Item = Triple>>(iter: I) -> Self {
+        let mut ds = Dataset::new();
+        for triple in iter {
+            ds.insert(triple.as_ref().in_graph(GraphNameRef::DefaultGraph));
+        }
+        Self { ds: Arc::new(ds) }
+    }
+}
+
+fn iri(p: &str) -> NamedNodeRef<'_> {
+    NamedNodeRef::new_unchecked(p)
+}
+
+fn subject_ref(term: &Term) -> Option<NamedOrBlankNodeRef<'_>> {
+    match term {
+        Term::NamedNode(n) => Some(n.as_ref().into()),
+        Term::BlankNode(b) => Some(b.as_ref().into()),
+        _ => None,
+    }
+}
+
+impl Graph {
+    /// An empty graph.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn view(&self) -> oxrdf::dataset::GraphView<'_> {
+        self.ds.graph(GraphNameRef::DefaultGraph)
+    }
+
+    /// Number of triples.
+    pub fn len(&self) -> usize {
+        self.ds.len()
+    }
+
+    /// True if the graph has no triples.
+    pub fn is_empty(&self) -> bool {
+        self.ds.is_empty()
+    }
+
+    /// All triples, in index order.
+    pub fn triples(&self) -> impl Iterator<Item = Triple> + '_ {
+        self.view().iter().map(|t| t.into_owned())
+    }
+
+    /// The objects of the triples `(subject, predicate, ?)`.
+    ///
+    /// Literals and triple terms are never subjects, so they yield nothing.
+    pub fn objects(&self, subject: &Term, predicate: &str) -> Vec<Term> {
+        let Some(s) = subject_ref(subject) else {
+            return Vec::new();
+        };
+        self.view()
+            .objects_for_subject_predicate(s, iri(predicate))
+            .map(TermRef::into_owned)
+            .collect()
+    }
+
+    /// One object of `(subject, predicate, ?)`, if any.
+    pub fn object(&self, subject: &Term, predicate: &str) -> Option<Term> {
+        let s = subject_ref(subject)?;
+        self.view()
+            .object_for_subject_predicate(s, iri(predicate))
+            .map(TermRef::into_owned)
+    }
+
+    /// The subjects of the triples `(?, predicate, object)`.
+    pub fn subjects(&self, predicate: &str, object: &Term) -> Vec<Term> {
+        self.view()
+            .subjects_for_predicate_object(iri(predicate), object.as_ref())
+            .map(|s| Term::from(s.into_owned()))
+            .collect()
+    }
+
+    /// True if the triple is in the graph.
+    pub fn contains(&self, subject: &Term, predicate: &str, object: &Term) -> bool {
+        let Some(s) = subject_ref(subject) else {
+            return false;
+        };
+        self.view()
+            .contains(oxrdf::TripleRef::new(s, iri(predicate), object.as_ref()))
+    }
+
+    /// The `(subject, object)` pairs of all triples with this predicate.
+    pub fn with_predicate(&self, predicate: &str) -> Vec<(Term, Term)> {
+        self.view()
+            .triples_for_predicate(iri(predicate))
+            .map(|t| (Term::from(t.subject.into_owned()), t.object.into_owned()))
+            .collect()
+    }
+
+    /// The `(predicate, object)` pairs of all triples with this subject.
+    pub fn outgoing(&self, subject: &Term) -> Vec<(NamedNode, Term)> {
+        let Some(s) = subject_ref(subject) else {
+            return Vec::new();
+        };
+        self.view()
+            .triples_for_subject(s)
+            .map(|t| (t.predicate.into_owned(), t.object.into_owned()))
+            .collect()
+    }
+
+    /// The nodes of the graph: every distinct subject and object.
+    pub fn nodes(&self) -> Vec<Term> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for t in self.view().iter() {
+            let s = Term::from(t.subject.into_owned());
+            if seen.insert(s.clone()) {
+                out.push(s);
+            }
+            let o = t.object.into_owned();
+            if seen.insert(o.clone()) {
+                out.push(o);
+            }
+        }
+        out
+    }
+
+    /// The reifiers of a triple: every `r` with `r rdf:reifies <<( s p o )>>`.
+    pub fn reifiers(&self, subject: &Term, predicate: &NamedNode, object: &Term) -> Vec<Term> {
+        let s = match subject {
+            Term::NamedNode(n) => NamedOrBlankNode::NamedNode(n.clone()),
+            Term::BlankNode(b) => NamedOrBlankNode::BlankNode(b.clone()),
+            _ => return Vec::new(),
+        };
+        let triple = Term::Triple(Box::new(Triple::new(s, predicate.clone(), object.clone())));
+        self.subjects(crate::vocab::rdf::REIFIES, &triple)
+    }
+
+    /// The `rdf:type` values of a node.
+    pub fn types(&self, node: &Term) -> Vec<Term> {
+        self.objects(node, crate::vocab::rdf::TYPE)
+    }
+
+    /// Reads a SHACL list starting at `head`.
+    ///
+    /// Returns `None` if `head` is not a well-formed SHACL list: each list
+    /// node other than `rdf:nil` needs exactly one `rdf:first` and one
+    /// `rdf:rest`, and the list must not loop.
+    pub fn list(&self, head: &Term) -> Option<Vec<Term>> {
+        use crate::vocab::rdf;
+        let mut members = Vec::new();
+        let mut seen = HashSet::new();
+        let mut current = head.clone();
+        loop {
+            if is_iri(&current, rdf::NIL) {
+                return Some(members);
+            }
+            if !seen.insert(current.clone()) {
+                return None;
+            }
+            let mut first = self.objects(&current, rdf::FIRST);
+            let mut rest = self.objects(&current, rdf::REST);
+            if first.len() != 1 || rest.len() != 1 {
+                return None;
+            }
+            members.push(first.pop()?);
+            current = rest.pop()?;
+        }
+    }
+}
+
+/// True if `term` is the IRI `iri`.
+pub fn is_iri(term: &Term, iri: &str) -> bool {
+    matches!(term, Term::NamedNode(n) if n.as_str() == iri)
+}
+
+/// Builds an IRI term from a constant known to be a valid IRI.
+pub fn named(iri: &str) -> NamedNode {
+    NamedNode::new_unchecked(iri)
+}
+
+/// An insertion-ordered set of terms.
+#[derive(Clone, Debug, Default)]
+pub struct TermSet {
+    items: Vec<Term>,
+    index: HashSet<Term>,
+}
+
+impl TermSet {
+    /// An empty set.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a term; returns false if it was already present.
+    pub fn insert(&mut self, term: Term) -> bool {
+        if self.index.contains(&term) {
+            return false;
+        }
+        self.index.insert(term.clone());
+        self.items.push(term);
+        true
+    }
+
+    /// True if the term is in the set.
+    pub fn contains(&self, term: &Term) -> bool {
+        self.index.contains(term)
+    }
+
+    /// Number of terms.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// True if the set is empty.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// The terms in insertion order.
+    pub fn iter(&self) -> std::slice::Iter<'_, Term> {
+        self.items.iter()
+    }
+
+    /// The terms in insertion order.
+    pub fn as_slice(&self) -> &[Term] {
+        &self.items
+    }
+}
+
+impl Extend<Term> for TermSet {
+    fn extend<I: IntoIterator<Item = Term>>(&mut self, iter: I) {
+        for term in iter {
+            self.insert(term);
+        }
+    }
+}
+
+impl FromIterator<Term> for TermSet {
+    fn from_iter<I: IntoIterator<Item = Term>>(iter: I) -> Self {
+        let mut set = Self::new();
+        set.extend(iter);
+        set
+    }
+}
+
+impl<'a> IntoIterator for &'a TermSet {
+    type Item = &'a Term;
+    type IntoIter = std::slice::Iter<'a, Term>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
+}

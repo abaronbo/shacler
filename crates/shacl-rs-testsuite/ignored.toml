@@ -1,0 +1,12 @@
+# Tests that are expected not to pass, with the reason.
+#
+#   "<test id>" = "<reason>"
+#
+# An id ending in "/" covers a whole folder. Ignored tests still run and are
+# counted in the pass table. A test listed by its exact id that starts passing
+# makes `cargo test` fail until the line is removed.
+
+"sparql/" = "SHACL-SPARQL is milestone M4"
+"node-expr/" = "Node expressions are milestone M5"
+"inference-rules/" = "Inference rules are milestone M6"
+"ui/" = "UI ordering is milestone M6"

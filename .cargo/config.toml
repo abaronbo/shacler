@@ -1,0 +1,6 @@
+# oxrdf creates blank-node ids with `rand`, which needs a `getrandom` backend
+# on wasm32-unknown-unknown. "custom" lets the engine crate compile without
+# pulling JavaScript bindings into it; the WebAssembly package (milestone M3)
+# switches this to "wasm_js" and enables the matching getrandom feature.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="custom"']

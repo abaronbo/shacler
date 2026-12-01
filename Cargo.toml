@@ -1,0 +1,25 @@
+[workspace]
+members = ["crates/shacl-rs", "crates/shacl-rs-cli", "crates/shacl-rs-testsuite"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+license = "MIT OR Apache-2.0"
+description = "A SHACL 1.2 validation engine"
+
+# The oxrdf family is pinned exactly: its crates are version-locked to each other
+# and a breaking 0.6 line is in development. Upgrade them together, on purpose.
+[workspace.dependencies]
+oxrdf = { version = "=0.3.5", features = ["rdf-12"] }
+oxttl = { version = "=0.2.5", features = ["rdf-12"] }
+oxsdatatypes = "=0.2.4"
+regex = "1"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+libtest-mimic = "0.8"
+shacl-rs = { path = "crates/shacl-rs", version = "0.1.0" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

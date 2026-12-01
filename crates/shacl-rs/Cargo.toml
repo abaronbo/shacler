@@ -1,0 +1,20 @@
+[package]
+name = "shacl-rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description.workspace = true
+
+[lib]
+name = "shacl_rs"
+
+[dependencies]
+oxrdf.workspace = true
+oxttl.workspace = true
+oxsdatatypes.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

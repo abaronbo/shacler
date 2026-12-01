@@ -1,0 +1,331 @@
+//! Runs the W3C SHACL 1.2 test suite against `shacl-rs`.
+//!
+//! The suite is the `w3c/data-shapes` repository, vendored as a git submodule
+//! under `vendor/data-shapes`. Nothing here touches the network.
+
+pub mod compare;
+pub mod manifest;
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+
+use shacl_rs::rdf::{Term, is_iri};
+use shacl_rs::vocab::sh;
+use shacl_rs::{FailureKind, NamedNode, Options, Shapes};
+
+use manifest::{BASE, Loader, TestCase, mf, sht};
+
+/// What happened when a test ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The engine produced the expected result.
+    Pass,
+    /// The engine produced a different result.
+    Fail(String),
+    /// The test needs something that is not implemented: a test type without
+    /// a handler, or a shapes-graph feature the engine reports as unsupported.
+    Unsupported(String),
+}
+
+/// A test together with its outcome.
+#[derive(Clone, Debug)]
+pub struct TestRun {
+    pub test: TestCase,
+    pub outcome: Outcome,
+    /// The reason from `ignored.toml`, if the test is listed there.
+    pub ignored: Option<Ignore>,
+}
+
+/// An entry of `ignored.toml` that applies to a test.
+#[derive(Clone, Debug)]
+pub struct Ignore {
+    pub reason: String,
+    /// True if the entry names this test exactly, false if it names a folder.
+    pub exact: bool,
+}
+
+/// The `tests` folder of the vendored suite.
+pub fn suite_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/data-shapes/shacl12-test-suite/tests")
+}
+
+/// The list of tests that are expected not to pass, with reasons.
+///
+/// Each line is `"<test id>" = "<reason>"`; an id ending in `/` covers a
+/// whole folder.
+pub fn ignore_list() -> Vec<(String, String)> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ignored.toml");
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let (key, value) = line.split_once('=')?;
+            Some((
+                key.trim().trim_matches('"').to_owned(),
+                value.trim().trim_matches('"').to_owned(),
+            ))
+        })
+        .collect()
+}
+
+fn ignore_for(id: &str, list: &[(String, String)]) -> Option<Ignore> {
+    if let Some((_, reason)) = list.iter().find(|(key, _)| key == id) {
+        return Some(Ignore {
+            reason: reason.clone(),
+            exact: true,
+        });
+    }
+    list.iter()
+        .filter(|(key, _)| key.ends_with('/') && id.starts_with(key.as_str()))
+        .max_by_key(|(key, _)| key.len())
+        .map(|(_, reason)| Ignore {
+            reason: reason.clone(),
+            exact: false,
+        })
+}
+
+/// Loads and runs every test of the main manifest.
+pub fn run_suite() -> Result<Vec<TestRun>, String> {
+    let mut loader = Loader::new(suite_root());
+    let tests = loader.tests(&format!("{BASE}manifest.ttl"))?;
+    let ignores = ignore_list();
+    Ok(tests
+        .into_iter()
+        .map(|test| {
+            let outcome = run_test(&mut loader, &test);
+            let ignored = ignore_for(&test.id, &ignores);
+            TestRun {
+                test,
+                outcome,
+                ignored,
+            }
+        })
+        .collect())
+}
+
+/// Runs one test.
+pub fn run_test(loader: &mut Loader, test: &TestCase) -> Outcome {
+    match test.kind.as_str() {
+        sht::VALIDATE => match catch_unwind(AssertUnwindSafe(|| run_validate(loader, test))) {
+            Ok(outcome) => outcome,
+            Err(panic) => {
+                let message = panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .unwrap_or("unknown panic");
+                Outcome::Fail(format!("the engine panicked: {message}"))
+            }
+        },
+        other => Outcome::Unsupported(format!(
+            "no handler for test type {}",
+            other.rsplit('#').next().unwrap_or(other)
+        )),
+    }
+}
+
+fn run_validate(loader: &mut Loader, test: &TestCase) -> Outcome {
+    let graph = &test.graph;
+    let Some(action) = graph.object(&test.node, mf::ACTION) else {
+        return Outcome::Fail("the test has no mf:action".to_owned());
+    };
+    let Some(expected) = graph.object(&test.node, mf::RESULT) else {
+        return Outcome::Fail("the test has no mf:result".to_owned());
+    };
+    let mut load = |predicate: &str| -> Result<shacl_rs::Graph, String> {
+        match graph.object(&action, predicate) {
+            Some(Term::NamedNode(iri)) if iri.as_str() == test.file_iri => Ok(graph.clone()),
+            Some(Term::NamedNode(iri)) => loader.graph(iri.as_str()),
+            _ => Err(format!("the action has no <{predicate}>")),
+        }
+    };
+    let data = match load(sht::DATA_GRAPH) {
+        Ok(g) => g,
+        Err(e) => return Outcome::Fail(e),
+    };
+    let shapes = match load(sht::SHAPES_GRAPH) {
+        Ok(g) => g,
+        Err(e) => return Outcome::Fail(e),
+    };
+
+    // The disallowed severities are an input of the validation, stated on the
+    // expected report.
+    let disallows: Vec<NamedNode> = graph
+        .objects(&expected, sh::CONFORMANCE_DISALLOWS)
+        .into_iter()
+        .filter_map(|t| match t {
+            Term::NamedNode(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    let options = Options {
+        conformance_disallows: (!disallows.is_empty()).then_some(disallows),
+        ..Options::default()
+    };
+
+    let result = shacl_rs::validate(&data, &Shapes::compile(&shapes), &options);
+    let expects_failure = is_iri(&expected, sht::FAILURE);
+    match result {
+        Err(failure) if failure.kind == FailureKind::Unsupported => {
+            Outcome::Unsupported(failure.to_string())
+        }
+        Err(_) if expects_failure => Outcome::Pass,
+        Err(failure) => Outcome::Fail(format!("the engine reported a failure: {failure}")),
+        Ok(_) if expects_failure => {
+            Outcome::Fail("expected a failure, but validation produced a report".to_owned())
+        }
+        Ok(report) => {
+            let actual_graph = report.to_graph();
+            let Some(actual_node) = actual_graph
+                .subjects(shacl_rs::vocab::rdf::TYPE, &shacl_rs::rdf::named(sh::VALIDATION_REPORT).into())
+                .pop()
+            else {
+                return Outcome::Fail("the report graph has no sh:ValidationReport".to_owned());
+            };
+            let keep = compare::messages(graph, &expected);
+            let expected = compare::normalize(graph, &expected, &keep);
+            let actual = compare::normalize(&actual_graph, &actual_node, &keep);
+            match compare::compare(&expected, &actual) {
+                Ok(()) => Outcome::Pass,
+                Err(diff) => Outcome::Fail(diff),
+            }
+        }
+    }
+}
+
+/// Pass counts for one folder of the suite.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub total: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub unsupported: usize,
+}
+
+/// The folder a test is counted under: its path without the test name, at
+/// most two levels deep.
+pub fn folder(id: &str) -> String {
+    let mut parts: Vec<&str> = id.split('/').collect();
+    parts.pop();
+    parts.truncate(2);
+    if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
+    }
+}
+
+/// Counts per folder, plus the grand total under the key `total`.
+pub fn tally(runs: &[TestRun]) -> (BTreeMap<String, Counts>, Counts) {
+    let mut by_folder: BTreeMap<String, Counts> = BTreeMap::new();
+    let mut total = Counts::default();
+    for run in runs {
+        for counts in [by_folder.entry(folder(&run.test.id)).or_default(), &mut total] {
+            counts.total += 1;
+            match run.outcome {
+                Outcome::Pass => counts.passed += 1,
+                Outcome::Fail(_) => counts.failed += 1,
+                Outcome::Unsupported(_) => counts.unsupported += 1,
+            }
+        }
+    }
+    (by_folder, total)
+}
+
+/// A plain-text table of pass counts per folder.
+pub fn table(runs: &[TestRun]) -> String {
+    let (by_folder, total) = tally(runs);
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{:<28} {:>6} {:>6} {:>6} {:>11}",
+        "folder", "tests", "passed", "failed", "unsupported"
+    );
+    let mut row = |name: &str, c: &Counts| {
+        let _ = writeln!(
+            out,
+            "{:<28} {:>6} {:>6} {:>6} {:>11}",
+            name, c.total, c.passed, c.failed, c.unsupported
+        );
+    };
+    for (name, counts) in &by_folder {
+        row(name, counts);
+    }
+    row("total", &total);
+    out
+}
+
+/// The same table as Markdown, for `CONFORMANCE.md`.
+pub fn conformance_markdown(runs: &[TestRun], suite_commit: &str) -> String {
+    let (by_folder, total) = tally(runs);
+    let mut out = String::new();
+    out.push_str("# Conformance\n\n");
+    out.push_str("Results of the W3C SHACL 1.2 test suite, generated by\n");
+    out.push_str("`cargo run -p shacl-rs-testsuite -- --conformance CONFORMANCE.md`.\n\n");
+    let _ = writeln!(out, "- Test suite: `w3c/data-shapes` at commit `{suite_commit}`");
+    out.push_str("- Specification: SHACL 1.2 Working Drafts (Core dated 2026-11-26)\n\n");
+    out.push_str("\"Unsupported\" counts tests whose type has no handler yet, or whose shapes\n");
+    out.push_str("graph uses a feature the engine reports as not implemented.\n\n");
+    out.push_str("| Folder | Tests | Passed | Failed | Unsupported |\n");
+    out.push_str("|---|---:|---:|---:|---:|\n");
+    for (name, c) in &by_folder {
+        let _ = writeln!(
+            out,
+            "| `{name}` | {} | {} | {} | {} |",
+            c.total, c.passed, c.failed, c.unsupported
+        );
+    }
+    let _ = writeln!(
+        out,
+        "| **Total** | **{}** | **{}** | **{}** | **{}** |",
+        total.total, total.passed, total.failed, total.unsupported
+    );
+    let failing: Vec<&TestRun> = runs
+        .iter()
+        .filter(|r| matches!(r.outcome, Outcome::Fail(_)))
+        .collect();
+    if !failing.is_empty() {
+        out.push_str("\n## Failing tests\n\n");
+        for run in failing {
+            let reason = run
+                .ignored
+                .as_ref()
+                .map(|i| format!(": {}", i.reason))
+                .unwrap_or_default();
+            let _ = writeln!(out, "- `{}`{reason}", run.test.id);
+        }
+    }
+    out
+}
+
+/// An EARL report in the form the W3C implementation-report page reads.
+pub fn earl(runs: &[TestRun]) -> String {
+    const SUBJECT: &str = "https://crates.io/crates/shacl-rs";
+    let mut out = String::new();
+    out.push_str("@prefix doap: <http://usefulinc.com/ns/doap#> .\n");
+    out.push_str("@prefix earl: <http://www.w3.org/ns/earl#> .\n\n");
+    let _ = writeln!(
+        out,
+        "<{SUBJECT}> a doap:Project, earl:Software, earl:TestSubject ;\n  doap:name \"shacl-rs {}\" ;\n  doap:programming-language \"Rust\" .\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    for run in runs {
+        let outcome = match run.outcome {
+            Outcome::Pass => "earl:passed",
+            Outcome::Fail(_) => "earl:failed",
+            Outcome::Unsupported(_) => "earl:untested",
+        };
+        let _ = writeln!(
+            out,
+            "[ a earl:Assertion ;\n  earl:assertedBy <{SUBJECT}> ;\n  earl:subject <{SUBJECT}> ;\n  earl:test <urn:x-shacl-test:/{}> ;\n  earl:result [ a earl:TestResult ; earl:mode earl:automatic ; earl:outcome {outcome} ] ] .",
+            run.test.id
+        );
+    }
+    out
+}
