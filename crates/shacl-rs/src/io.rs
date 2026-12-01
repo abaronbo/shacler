@@ -35,7 +35,17 @@ pub fn parse_ntriples(text: &str) -> Result<Graph, ParseError> {
 }
 
 /// Serialises a graph as Turtle, using the given `(prefix, namespace)` pairs.
+///
+/// Triples are written in a sorted order, so the same graph always gives the
+/// same text.
 pub fn to_turtle(graph: &Graph, prefixes: &[(&str, &str)]) -> String {
+    let mut triples: Vec<Triple> = graph.triples().collect();
+    triples.sort_by_cached_key(|t| t.to_string());
+    triples_to_turtle(&triples, prefixes)
+}
+
+/// Serialises triples as Turtle in the order given.
+pub fn triples_to_turtle(triples: &[Triple], prefixes: &[(&str, &str)]) -> String {
     let mut serializer = TurtleSerializer::new();
     for (prefix, namespace) in prefixes {
         if let Ok(s) = serializer.clone().with_prefix(*prefix, *namespace) {
@@ -43,9 +53,9 @@ pub fn to_turtle(graph: &Graph, prefixes: &[(&str, &str)]) -> String {
         }
     }
     let mut writer = serializer.for_writer(Vec::new());
-    for triple in graph.triples() {
+    for triple in triples {
         // Writing to a Vec cannot fail.
-        let _ = writer.serialize_triple(&triple);
+        let _ = writer.serialize_triple(triple);
     }
     let bytes = writer.finish().unwrap_or_default();
     String::from_utf8_lossy(&bytes).into_owned()

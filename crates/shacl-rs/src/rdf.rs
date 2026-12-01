@@ -274,3 +274,11 @@ impl<'a> IntoIterator for &'a TermSet {
         self.items.iter()
     }
 }
+
+impl IntoIterator for TermSet {
+    type Item = Term;
+    type IntoIter = std::vec::IntoIter<Term>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter()
+    }
+}

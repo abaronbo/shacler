@@ -1,6 +1,6 @@
 //! A SHACL 1.2 validation engine.
 //!
-//! ```ignore
+//! ```
 //! use shacl_rs::{Options, Shapes, io, validate};
 //!
 //! let shapes = io::parse_turtle(
@@ -18,13 +18,22 @@
 //! assert_eq!(report.results.len(), 1);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! The engine has no global state and does no I/O: graphs come in as values,
+//! and the report comes back as plain data that can be turned into RDF.
 
+mod compile;
 pub mod error;
 pub mod io;
+mod ir;
+pub mod literal;
 pub mod path;
 pub mod rdf;
 pub mod report;
+mod validate;
 pub mod vocab;
+
+use std::sync::Arc;
 
 pub use error::{Failure, FailureKind};
 pub use path::Path;
@@ -40,7 +49,8 @@ pub struct Options {
     /// Also read `rdfs:subClassOf` triples from the shapes graph when
     /// deciding whether a node is an instance of a class.
     pub subclass_of_in_shapes_graph: bool,
-    /// How deeply shapes may nest before validation fails.
+    /// How deeply shapes may nest before validation fails with
+    /// [`FailureKind::ResourceLimit`] instead of exhausting the stack.
     pub max_depth: usize,
 }
 
@@ -54,25 +64,83 @@ impl Default for Options {
     }
 }
 
-/// A compiled shapes graph.
+/// A compiled shapes graph. Compile once, validate any number of data graphs.
+///
+/// Cloning is cheap.
 #[derive(Clone, Debug)]
 pub struct Shapes {
-    _graph: Graph,
+    compiled: Arc<ir::Compiled>,
+}
+
+/// A problem found in a shape while compiling.
+#[derive(Clone, Debug)]
+pub struct Diagnostic {
+    /// The shape's node in the shapes graph.
+    pub shape: Term,
+    /// What is wrong with it.
+    pub message: String,
+    /// True if the shape uses a feature that is not implemented, false if it
+    /// breaks a SHACL syntax rule.
+    pub unsupported: bool,
 }
 
 impl Shapes {
     /// Compiles a shapes graph.
+    ///
+    /// Compilation always succeeds. A shape that breaks a syntax rule, or
+    /// that needs a feature the engine does not have, is listed in
+    /// [`Shapes::diagnostics`] and makes validation fail when it is used.
     pub fn compile(graph: &Graph) -> Self {
         Self {
-            _graph: graph.clone(),
+            compiled: Arc::new(compile::compile(graph)),
         }
+    }
+
+    /// Number of shapes found in the graph.
+    pub fn len(&self) -> usize {
+        self.compiled.shapes.len()
+    }
+
+    /// True if the graph contains no shapes.
+    pub fn is_empty(&self) -> bool {
+        self.compiled.shapes.is_empty()
+    }
+
+    /// Shapes that cannot be used for validation, and why.
+    pub fn diagnostics(&self) -> Vec<Diagnostic> {
+        self.compiled
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                let (message, unsupported) = match shape.problem.as_ref()? {
+                    ir::Problem::IllFormed(m) => (m.clone(), false),
+                    ir::Problem::Unsupported(m) => (m.clone(), true),
+                };
+                Some(Diagnostic {
+                    shape: shape.node.clone(),
+                    message,
+                    unsupported,
+                })
+            })
+            .collect()
     }
 }
 
 /// Validates a data graph against compiled shapes.
-pub fn validate(_data: &Graph, _shapes: &Shapes, _options: &Options) -> Result<ValidationReport, Failure> {
-    Err(Failure::new(
-        FailureKind::Unsupported,
-        "validation is not implemented yet",
-    ))
+///
+/// `Err` is a SHACL failure: validation could not be carried out, so there is
+/// no report and the data is neither conforming nor non-conforming.
+pub fn validate(data: &Graph, shapes: &Shapes, options: &Options) -> Result<ValidationReport, Failure> {
+    validate::validate(data, &shapes.compiled, options)
+}
+
+/// Validates a single node against a single shape, ignoring the shape's targets.
+pub fn validate_node(
+    data: &Graph,
+    shapes: &Shapes,
+    options: &Options,
+    focus_node: &Term,
+    shape: &Term,
+) -> Result<ValidationReport, Failure> {
+    validate::validate_node(data, &shapes.compiled, options, focus_node, shape)
 }

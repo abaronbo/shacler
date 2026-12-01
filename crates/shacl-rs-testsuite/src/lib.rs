@@ -172,7 +172,7 @@ fn run_validate(loader: &mut Loader, test: &TestCase) -> Outcome {
     let result = shacl_rs::validate(&data, &Shapes::compile(&shapes), &options);
     let expects_failure = is_iri(&expected, sht::FAILURE);
     match result {
-        Err(failure) if failure.kind == FailureKind::Unsupported => {
+        Err(failure) if failure.kind() == FailureKind::Unsupported => {
             Outcome::Unsupported(failure.to_string())
         }
         Err(_) if expects_failure => Outcome::Pass,

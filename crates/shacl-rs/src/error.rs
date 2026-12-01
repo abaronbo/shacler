@@ -35,39 +35,76 @@ impl fmt::Display for FailureKind {
 ///
 /// A failure is not a validation result: it means no report could be
 /// produced, so the data is neither conforming nor non-conforming.
-#[derive(Clone, Debug, thiserror::Error)]
-#[error("{kind}: {message}")]
+#[derive(Clone, Debug)]
 pub struct Failure {
-    /// The category of failure.
-    pub kind: FailureKind,
-    /// What went wrong.
-    pub message: String,
-    /// The shape being processed, if known.
-    pub shape: Option<Term>,
-    /// The focus node being validated, if known.
-    pub focus_node: Option<Term>,
+    // Boxed so that `Result<_, Failure>` stays one pointer wide; results are
+    // passed through every level of a nested validation.
+    details: Box<Details>,
+}
+
+#[derive(Clone, Debug)]
+struct Details {
+    kind: FailureKind,
+    message: String,
+    shape: Option<Term>,
+    focus_node: Option<Term>,
 }
 
 impl Failure {
     /// A failure of the given kind.
     pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
         Self {
-            kind,
-            message: message.into(),
-            shape: None,
-            focus_node: None,
+            details: Box::new(Details {
+                kind,
+                message: message.into(),
+                shape: None,
+                focus_node: None,
+            }),
         }
     }
 
-    /// Records the shape, unless one is already recorded.
-    pub fn at_shape(mut self, shape: &Term) -> Self {
-        self.shape.get_or_insert_with(|| shape.clone());
-        self
+    /// The category of failure.
+    pub fn kind(&self) -> FailureKind {
+        self.details.kind
     }
 
-    /// Records the focus node, unless one is already recorded.
-    pub fn at_focus(mut self, focus: &Term) -> Self {
-        self.focus_node.get_or_insert_with(|| focus.clone());
+    /// What went wrong.
+    pub fn message(&self) -> &str {
+        &self.details.message
+    }
+
+    /// The shape that was being processed, if known.
+    pub fn shape(&self) -> Option<&Term> {
+        self.details.shape.as_ref()
+    }
+
+    /// The focus node that was being validated, if known.
+    pub fn focus_node(&self) -> Option<&Term> {
+        self.details.focus_node.as_ref()
+    }
+
+    /// Records where the failure happened, keeping the innermost location.
+    pub(crate) fn located(mut self, shape: &Term, focus: Option<&Term>) -> Self {
+        if self.details.shape.is_none() {
+            self.details.shape = Some(shape.clone());
+            self.details.focus_node = focus.cloned();
+        }
         self
     }
 }
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.details.kind, self.details.message)?;
+        if let Some(shape) = &self.details.shape {
+            write!(f, " (shape {shape}")?;
+            if let Some(focus) = &self.details.focus_node {
+                write!(f, ", focus node {focus}")?;
+            }
+            f.write_str(")")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Failure {}

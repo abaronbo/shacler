@@ -11,13 +11,13 @@ graph uses a feature the engine reports as not implemented.
 
 | Folder | Tests | Passed | Failed | Unsupported |
 |---|---:|---:|---:|---:|
-| `core/complex` | 2 | 0 | 0 | 2 |
-| `core/misc` | 24 | 0 | 0 | 24 |
-| `core/node` | 55 | 0 | 0 | 55 |
-| `core/path` | 14 | 0 | 0 | 14 |
-| `core/property` | 64 | 0 | 0 | 64 |
-| `core/targets` | 11 | 0 | 0 | 11 |
-| `core/validation-reports` | 3 | 0 | 0 | 3 |
+| `core/complex` | 2 | 2 | 0 | 0 |
+| `core/misc` | 24 | 24 | 0 | 0 |
+| `core/node` | 55 | 55 | 0 | 0 |
+| `core/path` | 14 | 14 | 0 | 0 |
+| `core/property` | 64 | 64 | 0 | 0 |
+| `core/targets` | 11 | 11 | 0 | 0 |
+| `core/validation-reports` | 3 | 3 | 0 | 0 |
 | `inference-rules` | 42 | 0 | 0 | 42 |
 | `inference-rules/rdfs` | 6 | 0 | 0 | 6 |
 | `node-expr/constraints` | 8 | 0 | 0 | 8 |
@@ -29,7 +29,7 @@ graph uses a feature the engine reports as not implemented.
 | `sparql/node` | 14 | 0 | 0 | 14 |
 | `sparql/pre-binding` | 13 | 0 | 0 | 13 |
 | `sparql/property` | 5 | 0 | 0 | 5 |
-| `sparql/scope-interactions` | 55 | 0 | 0 | 55 |
+| `sparql/scope-interactions` | 55 | 1 | 0 | 54 |
 | `sparql/targets` | 1 | 0 | 0 | 1 |
 | `ui/ordering` | 4 | 0 | 0 | 4 |
-| **Total** | **609** | **0** | **0** | **609** |
+| **Total** | **609** | **174** | **0** | **435** |
