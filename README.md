@@ -1,10 +1,12 @@
 # shacl-rs
 
-A SHACL 1.2 validation engine in Rust, usable as a Rust library, a
-command-line tool, a WebAssembly package for JavaScript, and a Python package.
+A SHACL 1.2 engine in Rust, usable as a Rust library, a command-line tool, a
+WebAssembly package for JavaScript, and a Python package.
 
 It validates RDF 1.2 data graphs against SHACL shapes graphs and produces a
-validation report. The engine has no global state and does no I/O.
+validation report, and it executes the inference rules of a shapes graph and
+returns the triples they infer. The engine has no global state and does no
+I/O.
 
 ## Status
 
@@ -15,7 +17,13 @@ SHACL 1.2 is still a set of W3C Working Drafts, so this tracks a moving target.
 | Core | Implemented. Passes all 174 Core tests of the W3C test suite. |
 | SHACL-SPARQL | Implemented: `sh:sparql` constraints, SPARQL-based constraint components, the node expressions `sh:select` and `sh:sparqlExpr`, and SPARQL functions declared in the shapes graph. Passes all 99 SPARQL tests of the suite. |
 | Node expressions | Implemented: the function library (`shnex:` and `sparql:`), custom functions, `sh:expression` and `sh:nodeByExpression`. Passes all 284 node expression tests of the suite, 6 of them with a caveat about the way decimals are written (see [Node expressions](#node-expressions)). The optional "Dynamic SHACL" dialect is not implemented yet; it is the last item on the roadmap. |
-| Inference rules, UI ordering | Not implemented yet |
+| Inference rules | Implemented: triple rules, SPARQL rules, SPARQL rule templates, conditions, layers, order, run-once rules, expected predicates, temporary triples, rule sets, and the rules entailment regimes for validation. Passes all 48 inference rule tests of the suite. See [Inference rules](#inference-rules). |
+| UI | Only the orderings that have tests: presentation order, role precedence and table columns. Passes the 4 ordering tests of the suite, which are still proposed. See [UI ordering](#ui-ordering). |
+
+That is all 609 tests of the suite's main manifest. What is not implemented:
+custom targets (`sh:target`), the optional "Dynamic SHACL" dialect, entailment
+regimes other than the rules of the shapes graph, and the SPARQL-RL text
+language for rules, which has a test suite of its own.
 
 Shapes that use a part that is not implemented are reported as a failure
 ("unsupported feature"); they are never silently skipped.
@@ -34,14 +42,26 @@ shacl-rs validate --data examples/library.ttl         # node expressions
 shacl-rs validate --data data.ttl --shapes shapes.ttl
 shacl-rs validate --data data.ttl --shapes shapes.ttl --format turtle   # or json
 shacl-rs validate --data data.ttl --shapes shapes.ttl --allow-severity warning info
+
+shacl-rs infer --data examples/family.ttl             # inference rules
+shacl-rs infer --data data.ttl --shapes rules.ttl --format ntriples
+shacl-rs infer --data data.ttl --shapes rules.ttl --rule-set http://example.com/MyRules
+shacl-rs infer --data data.ttl --shapes rules.ttl --with-data > entailed.ttl
 ```
 
 Input is Turtle 1.2 (`.ttl`) or N-Triples 1.2 (`.nt`). Without `--shapes`, the
 data file is used as the shapes graph too. `--allow-severity` lists severities
 that are still reported but do not make the data non-conforming.
 
-Exit status: `0` the data conforms, `1` it does not, `2` validation could not
-be carried out (unreadable input, an ill-formed shape, an unsupported feature).
+`infer` prints the triples that the rules of the shapes graph infer, as Turtle
+or N-Triples; with `--with-data`, the data graph is printed with them.
+`--rule-set` can be repeated. `validate` executes rules as well if the shapes
+graph asks for it with `sh:entailment`, as `examples/family.ttl` does.
+
+Exit status of `validate`: `0` the data conforms, `1` it does not, `2`
+validation could not be carried out (unreadable input, an ill-formed shape, an
+unsupported feature). Exit status of `infer`: `0` the rules were executed,
+`2` they could not be.
 
 ## Rust
 
@@ -78,6 +98,20 @@ let nodes = evaluate(&data, &expression, &Options::default(), Some(&focus_node),
 The last argument gives the variables that `shnex:var` reads, as (name, node)
 pairs. The JavaScript and Python packages do not have this entry point yet.
 
+Inference rules are executed with `infer`, which returns the inferred triples
+as a graph:
+
+```rust
+use shacl_rs::infer;
+
+let inferred = infer(&data, &shapes, &Options::default(), &[])?;   // all rules
+let inferred = infer(&data, &shapes, &Options::default(), &[rule_set_iri])?;
+println!("{}", io::to_turtle(&inferred, &[("ex", "http://example.com/")]));
+```
+
+The orderings of SHACL UI are functions of the shapes graph in the module
+`shacl_rs::ui`: `presentation_order`, `role_precedence` and `table_columns`.
+
 ## JavaScript (WebAssembly)
 
 ```sh
@@ -97,11 +131,16 @@ report.turtle;                         // the report as Turtle
 
 const shapes = new Shapes(shapesTurtle);   // compile once
 shapes.validate(dataTurtle, { allowSeverity: ["warning"] });
+
+const inferred = infer(dataTurtle, shapesTurtle);   // or shapes.infer(dataTurtle)
+inferred.triples[0].subject.value;     // { subject, predicate, object } terms
+inferred.turtle;                       // the inferred triples as Turtle
 ```
 
 Errors are thrown as `ShaclParseError` (bad input text) or `ShaclFailure`
-(validation could not be carried out), each with a `kind`. The module is about
-4.9 MB, 1.2 MB gzipped; a little over half of that is the SPARQL engine.
+(validation or the rules could not be carried out), each with a `kind`. The
+module is about 5.1 MB, 1.3 MB gzipped; a little over half of that is the
+SPARQL engine.
 
 ## Python
 
@@ -119,15 +158,20 @@ report.to_turtle()
 
 shapes = shacl_rs.Shapes(shapes_turtle)     # compile once
 shapes.validate(data_turtle, allow_severity=["warning"])
+
+inferred = shacl_rs.infer(data_turtle, shapes_turtle)   # or shapes.infer(data_turtle)
+inferred["triples"][0]["subject"]["value"]
+inferred["turtle"]
 ```
 
 Errors are raised as `shacl_rs.ParseError` (a `ValueError`) or
-`shacl_rs.ShaclFailure`. Validation releases the GIL.
+`shacl_rs.ShaclFailure`. Validation and inference release the GIL.
 
 Results have the same structure in the JSON report, in JavaScript and in
 Python: `focusNode`, `resultPath`, `value`, `severity`,
 `sourceConstraintComponent`, `sourceConstraint`, `sourceShape`, `messages`,
-`generatedMessage` and `details`.
+`generatedMessage` and `details`. Inferred triples are objects with `subject`,
+`predicate` and `object`, which are terms in the same form as `focusNode`.
 
 ## Layout
 
@@ -138,7 +182,7 @@ Python: `focusNode`, `resultPath`, `value`, `severity`,
 | `crates/shacl-rs-js` | WebAssembly/JavaScript bindings (wasm-bindgen) |
 | `crates/shacl-rs-py` | Python bindings (pyo3, built with maturin) |
 | `crates/shacl-rs-testsuite` | Runner for the W3C test suite |
-| `examples/` | Small files to try the validator on |
+| `examples/` | Small files to try the validator and the rules on |
 | `scripts/` | Build-and-test scripts for the two binding packages |
 | `vendor/data-shapes` | `w3c/data-shapes` as a git submodule (specifications and tests) |
 
@@ -149,7 +193,10 @@ component. Reports are plain data first (`report.rs`); RDF and JSON are
 serialisation steps. `rdf.rs` is the only module that names the `oxrdf` crate,
 and `sparql.rs` (with the dataset adapter in `rdf.rs`) the only one that names
 the SPARQL crates `spargebra` and `spareval`. Node expressions are compiled in
-`compile/expr.rs` and evaluated in `validate/expr.rs`.
+`compile/expr.rs` and evaluated in `validate/expr.rs`; rules are compiled in
+`compile/rules.rs` and executed in `validate/rules.rs`, which runs them over a
+copy of the data graph that grows with what is inferred. `ui.rs` holds the
+orderings of SHACL UI.
 
 ## Development
 
@@ -164,7 +211,8 @@ scripts/test-python.sh               # needs python 3.9+ (uses uv if present)
 ```
 
 The two scripts also run every W3C validate case through the binding and
-compare the outcome with the native engine's.
+compare the outcome with the native engine's. That includes the cases that
+execute rules before validating.
 
 Tests that are expected not to pass are listed with a reason in
 `crates/shacl-rs-testsuite/ignored.toml`. A test listed there by name that
@@ -174,6 +222,102 @@ The `oxrdf` family of crates is pinned to exact versions in the root
 `Cargo.toml`; its crates are version-locked to each other, so upgrade them
 together. `cargo build --workspace` builds the Python binding crate too, which
 needs a Python 3 installation to link against.
+
+## Inference rules
+
+A shapes graph can hold rules that derive new triples from a data graph.
+`infer` executes them and returns the inferred triples: what the rules
+produce that the data graph does not have. The data graph is never changed.
+`examples/family.ttl` shows a triple rule, a SPARQL rule and a rule template.
+
+- **Rule types.** `sh:TripleRule` (a triple for every combination of the
+  nodes that the node expressions at `sh:subject`, `sh:predicate` and
+  `sh:object` produce; a missing one stands for the focus node),
+  `sh:SPARQLRule` (the triples of the CONSTRUCT query at `sh:construct`), and
+  the rule types a shapes graph declares itself as a `sh:SPARQLRuleTemplate`,
+  a query with parameters. A rule with several types is executed with the
+  first one that works.
+- **Focus nodes.** A rule that a shape links to with `sh:rule` is executed for
+  each target node of that shape that conforms to the `sh:condition` shapes of
+  the rule; a shape that is deactivated contributes no targets. A node that
+  several shapes target is processed once. In a query the focus node is
+  `$this`. A rule that no shape links to is a global rule and is executed
+  once, without a focus node.
+- **Execution.** Rules read the data graph together with everything inferred
+  so far. They run layer by layer in ascending `sh:layer`. Within a layer, the
+  rules with `sh:runOnce true` run once, then the others run again and again,
+  in ascending `sh:order`, until an iteration infers nothing new. Rules of the
+  same order do not see each other's triples of the current iteration; rules
+  of a higher order do. Layers and orders are compared as numbers, so `1` and
+  `1.0` are the same.
+- **What a query sees.** The default graph is the data graph plus the
+  inferred triples. The named graph `<urn:graph:base>` is the data graph as
+  it was given. `NOW()` has the same value in every rule of one execution.
+  Pre-binding works as in SHACL-SPARQL, for `$this` and for the parameters of
+  a template, and the template of the CONSTRUCT query can use a pre-bound
+  variable that no pattern binds (`CONSTRUCT { $this a ex:T } WHERE {}`). A
+  global rule that is not from a template has nothing pre-bound, so it may
+  use `MINUS` and the like.
+- **Expected values.** `sh:expectedPredicate ex:p` at a rule asks for the
+  values that property shapes derive for `ex:p` with `sh:values` and
+  `sh:defaultValue` to be there as triples. They are computed once, before
+  the first iteration of the rule's layer, and removed after the layer unless
+  a rule inferred them too.
+- **Temporary triples.** An inferred triple with an inferred reifier that
+  says `sh:tempTriple true` is visible to the rules and dropped at the end,
+  together with what its reifiers say.
+- **Rule sets.** `infer` takes the IRIs of rule sets (`sh:RuleSet`); the rules
+  they list with `sh:hasRule` and those of the rule sets they include with
+  `sh:includesRuleSet` are executed. Without one, all rules of the shapes
+  graph are.
+- **Validation.** `sh:entailment sh:RulesEntailment` in the shapes graph
+  makes `validate` execute all rules first, and validate the data graph
+  together with what they infer. With rule sets as the values of
+  `sh:entailment`, only their rules are executed. Any other value of
+  `sh:entailment` is an unsupported feature. Without `sh:entailment`,
+  validation does not look at rules.
+- **Failures.** A rule without a type the engine knows, a rule or rule set
+  with a `sh:ruleProcessor`, and a rule of a template without a value for a
+  mandatory parameter end the execution with a failure of kind `rule`. A rule
+  that breaks a syntax rule, such as a query that does not parse, is an
+  ill-formed shapes graph. A failure of a node expression or query of a rule
+  fails the execution too. Deactivated rules are not looked at.
+- **Limits.** Rules that create a blank node each time they run never stop
+  inferring. The execution fails when a layer is still inferring after
+  `Options::max_rule_iterations` iterations (1000 by default), or when more
+  than `Options::max_inferred_triples` triples have been inferred (one
+  million by default). `sh:runOnce true` is the way to write such rules.
+- **Speed.** Every iteration executes every rule of the layer on the whole
+  graph; there is no incremental evaluation. On a laptop, the six RDFS rules
+  of the W3C suite infer 345,000 triples from 90,000 in about four seconds.
+- **Not implemented.** Recording which rule produced a triple
+  (`sh:sourceRule`, optional), rule processors, and the SPARQL-RL text
+  language.
+- **Without SPARQL.** A build without the `sparql` feature executes triple
+  rules, and reports SPARQL rules and rule templates as unsupported.
+
+## UI ordering
+
+SHACL 1.2 UI describes how shapes drive forms and views. Of that, the engine
+has the three orderings that the W3C suite tests, as functions of the shapes
+graph in `shacl_rs::ui`:
+
+- `presentation_order(shapes, node_shape)`: the property shapes and property
+  groups of a node shape in the order they are presented. A property shape
+  with `sh:group` is a member of that group, a group with `shui:parentGroup`
+  is nested in that group, and each sequence is in ascending `sh:order`.
+  Members without `sh:order` take `shui:defaultOrder` of the global
+  configuration if there is one, and come last otherwise.
+- `role_precedence(shapes, node_shape, role)`: the property shapes that have a
+  property role, those with a qualified annotation first, by the `sh:order`
+  of the annotation.
+- `table_columns(shapes, property_shape)`: the columns of a
+  `shui:ValueTableViewer`, from the node shape at `sh:node`.
+
+Ties are broken by the identifier of the member, not by its label as the
+specification suggests, and `shui:hidden` is not applied: it depends on the
+node being shown. Nothing else of SHACL UI is implemented; rendering is not
+what this engine is for.
 
 ## Node expressions
 
@@ -284,6 +428,9 @@ a constraint and a constraint component.
   cycle goes through negation, counting (`sh:not`, `sh:xone`, qualified maximum
   counts), a condition or `sh:targetWhere`, validation fails instead of
   guessing.
+- **Entailment.** A shapes graph with `sh:entailment` gets what it asks for
+  or a failure: the rules of the shapes graph are executed (see
+  [Inference rules](#inference-rules)), any other regime is unsupported.
 - **Nesting depth.** Shapes and node expressions may nest 256 levels deep by
   default (`Options::max_depth`); beyond that, validation fails rather than
   exhausting the stack. Functions of the shapes graph may call each other

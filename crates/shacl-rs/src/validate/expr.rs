@@ -379,7 +379,7 @@ impl<'a> Run<'a> {
     /// The value nodes of a path at a node: what the data graph holds, plus
     /// what the property shapes for that predicate derive with `sh:values`
     /// and, if there is still nothing, `sh:defaultValue`.
-    fn path_values(&mut self, path: &Path, node: &Term) -> Check<Vec<Term>> {
+    pub(super) fn path_values(&mut self, path: &Path, node: &Term) -> Check<Vec<Term>> {
         let mut values = path.eval(self.data, node);
         let shapes = self.shapes;
         let candidates = match path {
@@ -390,8 +390,15 @@ impl<'a> Run<'a> {
             let mut applicable = Vec::new();
             for &id in candidates {
                 if self.is_focus_node_of(id, node)? {
-                    if let Some(problem) = &shapes.shapes[id].problem {
-                        return Err(problem_failure(problem).located(&shapes.shapes[id].node, None));
+                    let shape = &shapes.shapes[id];
+                    if let Some(problem) = &shape.problem {
+                        return Err(problem_failure(problem).located(&shape.node, None));
+                    }
+                    // A deactivated shape derives nothing.
+                    if let Some(deactivated) = &shape.deactivated {
+                        if self.eval_flag(deactivated, node)? {
+                            continue;
+                        }
                     }
                     applicable.push(id);
                 }
@@ -722,7 +729,7 @@ impl<'a> Run<'a> {
             });
             functions.push((function.iri.clone(), call));
         }
-        let engine = Rc::new(Engine::new(functions));
+        let engine = Rc::new(Engine::new(functions, self.scope.clone()));
         self.engine = Some(Rc::clone(&engine));
         engine
     }

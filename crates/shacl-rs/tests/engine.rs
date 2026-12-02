@@ -146,15 +146,44 @@ fn a_broken_target_declaration_is_not_skipped_silently() {
 }
 
 #[test]
-fn features_outside_core_are_reported_as_unsupported() {
+fn features_that_are_not_implemented_are_reported_as_unsupported() {
     for feature in [
-        "sh:rule [ a sh:TripleRule ; sh:subject sh:this ; sh:predicate ex:q ; sh:object 1 ]",
         "sh:target [ a ex:SomeTarget ]",
+        "sh:entailment <http://www.w3.org/ns/entailment/RDFS>",
     ] {
         let shapes = format!("ex:S a sh:NodeShape ; sh:targetNode ex:a ; {feature} .");
         let failure = run(&shapes, "ex:a ex:p 1 .").unwrap_err();
         assert_eq!(failure.kind(), FailureKind::Unsupported, "{feature}");
     }
+}
+
+/// Built without the `sparql` feature, triple rules are executed and a
+/// SPARQL rule is reported as what it is: something this build cannot run.
+#[cfg(not(feature = "sparql"))]
+#[test]
+fn without_the_sparql_feature_only_triple_rules_run() {
+    let data = graph("ex:a a ex:Thing .");
+    let infer = |rule: &str| {
+        let shapes = format!("ex:S a sh:NodeShape ; sh:targetClass ex:Thing ; sh:rule {rule} .");
+        shacl_rs::infer(
+            &data,
+            &Shapes::compile(&graph(&shapes)),
+            &Options::default(),
+            &[],
+        )
+    };
+    let inferred = infer("[ a sh:TripleRule ; sh:predicate ex:seen ; sh:object true ]").unwrap();
+    assert_eq!(inferred.len(), 1);
+    let failure = infer("[ a sh:SPARQLRule ; sh:construct 'CONSTRUCT { $this ex:p 1 } WHERE {}' ]")
+        .unwrap_err();
+    assert_eq!(failure.kind(), FailureKind::Unsupported, "{failure}");
+    // A rule with both types falls back on the one that works.
+    let both = infer(
+        "[ a sh:SPARQLRule , sh:TripleRule ; sh:predicate ex:seen ; sh:object true ;
+           sh:construct 'CONSTRUCT { $this ex:p 1 } WHERE {}' ]",
+    )
+    .unwrap();
+    assert_eq!(both.len(), 1);
 }
 
 #[test]

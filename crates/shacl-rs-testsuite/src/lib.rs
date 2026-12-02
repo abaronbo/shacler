@@ -12,6 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 use shacl_rs::rdf::{Term, is_iri};
+use shacl_rs::ui::Entry;
 use shacl_rs::vocab::sh;
 use shacl_rs::{FailureKind, NamedNode, Options, Shapes};
 
@@ -122,6 +123,8 @@ pub fn run_test(loader: &mut Loader, test: &TestCase) -> Outcome {
     let run = || match test.kind.as_str() {
         sht::VALIDATE => run_validate(loader, test),
         sht::EVAL_NODE_EXPR => run_eval_node_expr(test, false),
+        sht::INFER => run_infer(loader, test),
+        sht::EVAL_ORDER => run_eval_order(loader, test),
         other => Outcome::Unsupported(format!(
             "no handler for test type {}",
             other.rsplit('#').next().unwrap_or(other)
@@ -219,6 +222,196 @@ fn run_eval_node_expr(test: &TestCase, strict: bool) -> Outcome {
     }
 }
 
+/// Loads the graph an action names with `predicate`: the test file itself,
+/// or another file of the suite.
+fn action_graph(
+    loader: &mut Loader,
+    test: &TestCase,
+    action: &Term,
+    predicate: &str,
+) -> Result<shacl_rs::Graph, String> {
+    match test.graph.object(action, predicate) {
+        Some(Term::NamedNode(iri)) if iri.as_str() == test.file_iri => Ok(test.graph.clone()),
+        Some(Term::NamedNode(iri)) => loader.graph(iri.as_str()),
+        _ => Err(format!("the action has no <{predicate}>")),
+    }
+}
+
+/// Reads the expected entries of a presentation order: a list of property
+/// shapes and of group entries, which are nodes with `sht:group` and the
+/// list `sht:members`.
+fn expected_entries(graph: &shacl_rs::Graph, list: &Term) -> Result<Vec<Entry>, String> {
+    let members = graph
+        .list(list)
+        .ok_or_else(|| format!("{list} is not a list"))?;
+    members
+        .into_iter()
+        .map(|member| {
+            let groups = graph.objects(&member, sht::GROUP);
+            let lists = graph.objects(&member, sht::MEMBERS);
+            match (groups.as_slice(), lists.as_slice()) {
+                ([], []) => Ok(Entry::Property(member)),
+                ([group], [list]) => Ok(Entry::Group {
+                    group: group.clone(),
+                    members: expected_entries(graph, list)?,
+                }),
+                _ => Err(format!(
+                    "the group entry {member} needs one sht:group and one sht:members"
+                )),
+            }
+        })
+        .collect()
+}
+
+fn show_entries(entries: &[Entry]) -> String {
+    let parts: Vec<String> = entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::Property(property) => property.to_string(),
+            Entry::Group { group, members } => {
+                format!("[ {group} {} ]", show_entries(members))
+            }
+        })
+        .collect();
+    format!("( {} )", parts.join(" "))
+}
+
+/// Runs a SHACL UI ordering test: the ordering that `sht:orderingContext`
+/// names is computed over the shapes graph and compared with the list at
+/// `mf:result`, member by member.
+fn run_eval_order(loader: &mut Loader, test: &TestCase) -> Outcome {
+    let graph = &test.graph;
+    let Some(action) = graph.object(&test.node, mf::ACTION) else {
+        return Outcome::Fail("the test has no mf:action".to_owned());
+    };
+    let Some(result) = graph.object(&test.node, mf::RESULT) else {
+        return Outcome::Fail("the test has no mf:result".to_owned());
+    };
+    let shapes = match action_graph(loader, test, &action, sht::SHAPES_GRAPH) {
+        Ok(g) => g,
+        Err(e) => return Outcome::Fail(e),
+    };
+    let expected = match expected_entries(graph, &result) {
+        Ok(entries) => entries,
+        Err(e) => return Outcome::Fail(format!("mf:result: {e}")),
+    };
+    let selector = |predicate: &str| {
+        graph
+            .object(&action, predicate)
+            .ok_or_else(|| format!("the action has no <{predicate}>"))
+    };
+    let properties =
+        |terms: Vec<Term>| -> Vec<Entry> { terms.into_iter().map(Entry::Property).collect() };
+    let context = graph.object(&action, sht::ORDERING_CONTEXT);
+    let actual = match context {
+        Some(Term::NamedNode(context)) => match context.as_str() {
+            sht::PRESENTATION_ORDER => selector(sht::NODE_SHAPE)
+                .map(|node_shape| shacl_rs::ui::presentation_order(&shapes, &node_shape)),
+            sht::ROLE_PRECEDENCE => selector(sht::NODE_SHAPE).and_then(|node_shape| {
+                let role = selector(sht::PROPERTY_ROLE)?;
+                Ok(properties(shacl_rs::ui::role_precedence(
+                    &shapes,
+                    &node_shape,
+                    &role,
+                )))
+            }),
+            sht::TABLE_COLUMN_ORDER => selector(sht::PROPERTY_SHAPE).map(|property_shape| {
+                properties(shacl_rs::ui::table_columns(&shapes, &property_shape))
+            }),
+            other => {
+                return Outcome::Unsupported(format!(
+                    "no handler for the ordering context <{other}>"
+                ));
+            }
+        },
+        _ => return Outcome::Fail("the action has no sht:orderingContext".to_owned()),
+    };
+    match actual {
+        Err(e) => Outcome::Fail(e),
+        Ok(actual) if actual == expected => Outcome::Pass,
+        Ok(actual) => Outcome::Fail(format!(
+            "expected {}, got {}",
+            show_entries(&expected),
+            show_entries(&actual)
+        )),
+    }
+}
+
+/// Runs an inference test: all rules of the shapes graph are executed on the
+/// data graph, and the inferred triples are compared with `mf:result`, which
+/// is a list of triples written as three-item lists, the IRI of a file with
+/// the triples, or `sht:Failure`.
+///
+/// The inferred triples are the ones the data graph does not have. They are
+/// compared with the expected ones as graphs, so the blank nodes the rules
+/// create match the blank nodes of `mf:result` by their place in the graph.
+fn run_infer(loader: &mut Loader, test: &TestCase) -> Outcome {
+    let graph = &test.graph;
+    let Some(action) = graph.object(&test.node, mf::ACTION) else {
+        return Outcome::Fail("the test has no mf:action".to_owned());
+    };
+    let Some(result) = graph.object(&test.node, mf::RESULT) else {
+        return Outcome::Fail("the test has no mf:result".to_owned());
+    };
+    let data = match action_graph(loader, test, &action, sht::DATA_GRAPH) {
+        Ok(g) => g,
+        Err(e) => return Outcome::Fail(e),
+    };
+    let shapes = match action_graph(loader, test, &action, sht::SHAPES_GRAPH) {
+        Ok(g) => g,
+        Err(e) => return Outcome::Fail(e),
+    };
+    let expects_failure = is_iri(&result, sht::FAILURE);
+    let expected: Vec<shacl_rs::Triple> = if expects_failure {
+        Vec::new()
+    } else if let Some(members) = graph.list(&result) {
+        let mut triples = Vec::new();
+        for member in &members {
+            match graph
+                .list(member)
+                .and_then(|parts| compare::triple_of(&parts))
+            {
+                Some(triple) => triples.push(triple),
+                None => {
+                    return Outcome::Fail(format!(
+                        "the member {member} of mf:result is not a list of the subject, predicate and object of a triple"
+                    ));
+                }
+            }
+        }
+        triples
+    } else if let Term::NamedNode(iri) = &result {
+        match loader.graph(iri.as_str()) {
+            Ok(graph) => graph.triples().collect(),
+            Err(e) => return Outcome::Fail(e),
+        }
+    } else {
+        return Outcome::Fail(
+            "mf:result is neither a list of triples, a graph nor sht:Failure".to_owned(),
+        );
+    };
+
+    let inferred = shacl_rs::infer(&data, &Shapes::compile(&shapes), &Options::default(), &[]);
+    match inferred {
+        Err(failure) if failure.kind() == FailureKind::Unsupported => {
+            Outcome::Unsupported(failure.to_string())
+        }
+        Err(_) if expects_failure => Outcome::Pass,
+        Err(failure) => Outcome::Fail(format!("the engine reported a failure: {failure}")),
+        Ok(inferred) if expects_failure => Outcome::Fail(format!(
+            "expected a failure, but the rules inferred {} triples",
+            inferred.len()
+        )),
+        Ok(inferred) => {
+            let actual: Vec<shacl_rs::Triple> = inferred.triples().collect();
+            match compare::compare_triples(&expected, &actual) {
+                Ok(()) => Outcome::Pass,
+                Err(diff) => Outcome::Fail(diff),
+            }
+        }
+    }
+}
+
 fn run_validate(loader: &mut Loader, test: &TestCase) -> Outcome {
     let graph = &test.graph;
     let Some(action) = graph.object(&test.node, mf::ACTION) else {
@@ -227,18 +420,11 @@ fn run_validate(loader: &mut Loader, test: &TestCase) -> Outcome {
     let Some(expected) = graph.object(&test.node, mf::RESULT) else {
         return Outcome::Fail("the test has no mf:result".to_owned());
     };
-    let mut load = |predicate: &str| -> Result<shacl_rs::Graph, String> {
-        match graph.object(&action, predicate) {
-            Some(Term::NamedNode(iri)) if iri.as_str() == test.file_iri => Ok(graph.clone()),
-            Some(Term::NamedNode(iri)) => loader.graph(iri.as_str()),
-            _ => Err(format!("the action has no <{predicate}>")),
-        }
-    };
-    let data = match load(sht::DATA_GRAPH) {
+    let data = match action_graph(loader, test, &action, sht::DATA_GRAPH) {
         Ok(g) => g,
         Err(e) => return Outcome::Fail(e),
     };
-    let shapes = match load(sht::SHAPES_GRAPH) {
+    let shapes = match action_graph(loader, test, &action, sht::SHAPES_GRAPH) {
         Ok(g) => g,
         Err(e) => return Outcome::Fail(e),
     };

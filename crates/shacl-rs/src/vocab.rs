@@ -76,6 +76,14 @@ pub mod sparql {
     vocab!("http://www.w3.org/ns/sparql#";);
 }
 
+/// The SHACL UI vocabulary.
+pub mod shui {
+    vocab!("http://www.w3.org/ns/shacl-ui/";
+        PROPERTY_ROLE = "propertyRole", PARENT_GROUP = "parentGroup",
+        CONFIGURATION = "Configuration", DEFAULT_ORDER = "defaultOrder",
+    );
+}
+
 /// The SHACL vocabulary.
 pub mod sh {
     vocab!("http://www.w3.org/ns/shacl#";
@@ -127,8 +135,19 @@ pub mod sh {
         BODY_EXPRESSION = "bodyExpression", KEY_PARAMETER = "keyParameter",
         LIST_PARAMETER_EXPRESSION_FUNCTION = "ListParameterExpressionFunction",
         NAMED_PARAMETER_EXPRESSION_FUNCTION = "NamedParameterExpressionFunction",
+        // Inference rules
+        RULE = "rule", RULE_CLASS = "Rule", SPARQL_RULE = "SPARQLRule",
+        TRIPLE_RULE = "TripleRule", SPARQL_RULE_TEMPLATE = "SPARQLRuleTemplate",
+        CONSTRUCT = "construct", SUBJECT = "subject", PREDICATE = "predicate",
+        OBJECT = "object", LAYER = "layer", ORDER = "order", RUN_ONCE = "runOnce",
+        EXPECTED_PREDICATE = "expectedPredicate", RULE_PROCESSOR = "ruleProcessor",
+        RULE_SET = "RuleSet", HAS_RULE = "hasRule", INCLUDES_RULE_SET = "includesRuleSet",
+        TEMP_TRIPLE = "tempTriple",
+        ENTAILMENT = "entailment", RULES_ENTAILMENT = "RulesEntailment",
+        // Presentation
+        GROUP = "group", PROPERTY_GROUP = "PropertyGroup",
         // Features that are not implemented, detected so they are not silently ignored
-        RULE = "rule", TARGET = "target",
+        TARGET = "target",
         // Node kinds
         IRI = "IRI", BLANK_NODE = "BlankNode", LITERAL = "Literal", TRIPLE_TERM = "TripleTerm",
         BLANK_NODE_OR_IRI = "BlankNodeOrIRI", BLANK_NODE_OR_LITERAL = "BlankNodeOrLiteral",

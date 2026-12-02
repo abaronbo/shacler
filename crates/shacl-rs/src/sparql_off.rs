@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use crate::path::Path;
-use crate::rdf::{Graph, NamedNode, Term};
+use crate::rdf::{Graph, NamedNode, Term, Triple};
 
 /// False: this build cannot run SPARQL queries.
 pub(crate) const AVAILABLE: bool = false;
@@ -25,11 +25,22 @@ pub(crate) fn is_built_in(_iri: &str) -> bool {
     false
 }
 
+/// What the queries of rules see besides the data graph. Nothing in this
+/// build, which runs no queries.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RuleScope(());
+
+impl RuleScope {
+    pub fn new(_base: &Graph) -> Self {
+        Self(())
+    }
+}
+
 /// Runs queries. In this build, every query fails.
 pub(crate) struct Engine(());
 
 impl Engine {
-    pub fn new(_functions: Vec<(NamedNode, CustomFunction)>) -> Self {
+    pub fn new(_functions: Vec<(NamedNode, CustomFunction)>, _scope: RuleScope) -> Self {
         Self(())
     }
 
@@ -77,11 +88,12 @@ impl SparqlFunction {
     }
 }
 
-/// The two query forms SHACL uses.
+/// The query forms SHACL uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Form {
     Select,
     Ask,
+    Construct,
 }
 
 /// Why a query from a shapes graph cannot be used.
@@ -159,6 +171,15 @@ impl Query {
         _data: &Graph,
         _bindings: &[(&str, &Term)],
     ) -> Result<bool, String> {
+        Err(MESSAGE.to_owned())
+    }
+
+    pub fn construct(
+        &self,
+        _engine: &Engine,
+        _data: &Graph,
+        _bindings: &[(&str, &Term)],
+    ) -> Result<Vec<Triple>, String> {
         Err(MESSAGE.to_owned())
     }
 }

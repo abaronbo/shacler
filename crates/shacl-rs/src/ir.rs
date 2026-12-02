@@ -168,6 +168,80 @@ pub(crate) struct ComponentConstraint {
     pub ask: bool,
 }
 
+/// Index of a rule in [`Compiled::rules`].
+pub(crate) type RuleId = usize;
+
+/// How a rule produces triples: the execution instructions of the rule type
+/// that was chosen for it.
+#[derive(Clone, Debug)]
+pub(crate) enum RuleKind {
+    /// `sh:TripleRule`: a triple for every combination of the nodes the
+    /// three expressions produce. A missing expression stands for the focus
+    /// node.
+    Triple {
+        subject: Option<Expr>,
+        predicate: Option<Expr>,
+        object: Option<Expr>,
+    },
+    /// `sh:SPARQLRule`, or an instance of a SPARQL rule template: the
+    /// triples of a CONSTRUCT query, with the parameter values of the
+    /// template pre-bound under their names.
+    Construct {
+        query: Box<Query>,
+        parameters: Vec<(String, Term)>,
+    },
+}
+
+/// An inference rule.
+#[derive(Clone, Debug)]
+pub(crate) struct Rule {
+    /// The rule's node in the shapes graph.
+    pub node: Term,
+    /// The shapes that link to the rule with `sh:rule`. A rule without any
+    /// is a global rule.
+    pub shapes: Vec<ShapeId>,
+    /// True if some shape links to the rule, even one that is not compiled.
+    pub shape_rule: bool,
+    /// Shapes a target node must conform to before it is a focus node.
+    pub conditions: Vec<ShapeId>,
+    pub deactivated: bool,
+    /// `sh:layer`, a numeric literal; 0 by default.
+    pub layer: Term,
+    /// `sh:order`, a numeric literal; 0 by default.
+    pub order: Term,
+    pub run_once: bool,
+    /// `sh:expectedPredicate`
+    pub expected: Vec<NamedNode>,
+    /// The first value of `sh:ruleProcessor`: the rule asks for processing
+    /// that this engine does not have.
+    pub processor: Option<Term>,
+    /// What executes the rule, or why it cannot be executed.
+    pub kind: Result<RuleKind, RuleProblem>,
+}
+
+/// Why a rule cannot be executed.
+#[derive(Clone, Debug)]
+pub(crate) enum RuleProblem {
+    /// The rule breaks a syntax rule, or uses a feature that is not
+    /// implemented.
+    Shapes(Problem),
+    /// The rule is fine, but nothing in this engine can execute it.
+    Rule(String),
+}
+
+/// A rule set: an IRI that is an instance of `sh:RuleSet`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RuleSet {
+    /// `sh:hasRule`
+    pub rules: Vec<RuleId>,
+    /// `sh:includesRuleSet`
+    pub includes: Vec<Term>,
+    /// The first value of `sh:ruleProcessor`.
+    pub processor: Option<Term>,
+    /// Set if the rule set breaks a syntax rule.
+    pub problem: Option<String>,
+}
+
 /// A target declaration of a shape.
 #[derive(Clone, Debug)]
 pub(crate) enum Target {
@@ -378,6 +452,12 @@ pub(crate) struct Compiled {
     pub derived: HashMap<NamedNode, Vec<ShapeId>>,
     /// For each shape, the shapes that refer to it with `sh:property`.
     pub parents: Vec<Vec<ShapeId>>,
+    /// The inference rules of the shapes graph, in a stable order.
+    pub rules: Vec<Rule>,
+    /// The rule sets of the shapes graph, by their IRI.
+    pub rule_sets: HashMap<Term, RuleSet>,
+    /// The values of `sh:entailment`, in a stable order.
+    pub entailment: Vec<Term>,
 }
 
 /// The names under which the custom functions of a shapes graph are called.

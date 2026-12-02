@@ -129,3 +129,96 @@ fn problems_exit_with_2() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("error:"));
     assert_eq!(run(&["validate"]).status.code(), Some(2));
 }
+
+#[test]
+fn infer_prints_the_inferred_triples() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/family.ttl");
+    let file = file.to_str().unwrap();
+    let output = run(&["infer", "--data", file, "--format", "ntriples"]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 12, "{text}");
+    for expected in [
+        // A triple rule, a SPARQL rule with a condition, a rule template.
+        "<http://example.com/ann> <http://example.com/childCount> \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> .",
+        "<http://example.com/ann> <http://example.com/grandchild> <http://example.com/dan> .",
+        "<http://example.com/dan> <http://example.com/parent> <http://example.com/fay> .",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+    let inferred = shacl_rs::io::parse_ntriples(&text).expect("the output parses");
+    assert_eq!(inferred.len(), 12);
+
+    // As Turtle, and together with the data.
+    let output = run(&["infer", "--data", file]);
+    assert_eq!(output.status.code(), Some(0));
+    let turtle = shacl_rs::io::parse_turtle(&stdout(&output), None).expect("the output parses");
+    assert_eq!(turtle.len(), 12);
+    let output = run(&[
+        "infer",
+        "--data",
+        file,
+        "--with-data",
+        "--format",
+        "ntriples",
+    ]);
+    let all = shacl_rs::io::parse_ntriples(&stdout(&output)).expect("the output parses");
+    let data = shacl_rs::io::parse_turtle(&std::fs::read_to_string(file).unwrap(), None).unwrap();
+    assert_eq!(all.len(), data.len() + 12);
+}
+
+#[test]
+fn validation_uses_the_rules_a_shapes_graph_asks_for() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/family.ttl");
+    let output = run(&["validate", "--data", file.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = stdout(&output);
+    assert!(text.starts_with("Conforms: false (1 result)"), "{text}");
+    assert!(text.contains("A person has at most two parents."), "{text}");
+}
+
+#[test]
+fn infer_takes_rule_sets_and_reports_failures() {
+    let rules = |file: &str| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/data-shapes/shacl12-test-suite/tests/inference-rules")
+            .join(file)
+    };
+    let file = rules("rules-entailment-ruleset-validation.ttl");
+    let file = file.to_str().unwrap();
+    let all = stdout(&run(&["infer", "--data", file, "--format", "ntriples"]));
+    assert!(
+        all.contains("#fullName>") && all.contains("#nickname>"),
+        "{all}"
+    );
+    let set = stdout(&run(&[
+        "infer",
+        "--data",
+        file,
+        "--format",
+        "ntriples",
+        "--rule-set",
+        "http://example.com/ns#FullNameRules",
+    ]));
+    assert!(
+        set.contains("#fullName>") && !set.contains("#nickname>"),
+        "{set}"
+    );
+
+    let unknown = rules("unknown-rule-type.ttl");
+    let output = run(&["infer", "--data", unknown.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("error: rule failure"));
+
+    let limited = rules("run-once-blank-node-feed.ttl");
+    let output = run(&[
+        "infer",
+        "--data",
+        limited.to_str().unwrap(),
+        "--max-rule-iterations",
+        "2",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("resource limit"));
+}

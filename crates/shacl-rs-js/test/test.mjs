@@ -107,8 +107,8 @@ test("errors are typed", () => {
   assert.equal(failure.name, "ShaclFailure");
   assert.equal(failure.kind, "illFormedShapesGraph");
 
-  const rule = `${PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:rule [ a sh:TripleRule ] .`;
-  assert.equal(thrown(() => shacl.validate(GOOD, rule)).kind, "unsupported");
+  const target = `${PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:target [ a ex:Target ] .`;
+  assert.equal(thrown(() => shacl.validate(GOOD, target)).kind, "unsupported");
 
   const failing = `${PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:sparql [ sh:select "SELECT $this (true AS ?failure) WHERE {}" ] .`;
   assert.equal(thrown(() => shacl.validate(GOOD, failing)).kind, "sparql");
@@ -138,6 +138,82 @@ ex:CityRule sh:message "No city on {$this} (checked in {?year})" ;
   }
   assert.deepEqual(report.results.map((r) => r.focusNode.type).sort(), ["bnode", "iri"]);
   assert.match(report.turtle, /sh:sourceConstraint <http:\/\/ex\/CityRule>/);
+});
+
+const RULES = `${PREFIXES}
+@prefix shnex: <http://www.w3.org/ns/shacl-node-expr#> .
+ex: a sh:ShapesGraph ; sh:declare [ sh:prefix "ex" ; sh:namespace "http://ex/" ] .
+ex:PersonRules a sh:NodeShape ; sh:targetClass ex:Person ; sh:rule ex:Count, ex:Named .
+ex:Count a sh:TripleRule ; sh:predicate ex:addresses ;
+  sh:object [ shnex:count [ shnex:pathValues ex:address ] ] .
+ex:Named a sh:SPARQLRule ;
+  sh:construct "CONSTRUCT { $this ex:label ?name . [] ex:names $this } WHERE { $this ex:name ?name }" ;
+  sh:runOnce true .
+ex:Counting a sh:RuleSet ; sh:hasRule ex:Count .
+ex:Check a sh:NodeShape ; sh:targetClass ex:Person ;
+  sh:property [ sh:path ex:addresses ; sh:minCount 1 ] .`;
+
+test("infer returns the triples that rules produce", () => {
+  const inferred = shacl.infer(GOOD, RULES);
+  const integer = "http://www.w3.org/2001/XMLSchema#integer";
+  const count = {
+    subject: { type: "iri", value: "http://ex/a" },
+    predicate: { type: "iri", value: "http://ex/addresses" },
+    object: { type: "literal", value: "1", datatype: integer },
+  };
+  assert.equal(inferred.triples.length, 3);
+  assert.deepEqual(inferred.triples.find((t) => t.predicate.value === "http://ex/addresses"), count);
+  assert.equal(inferred.triples.filter((t) => t.subject.type === "bnode").length, 1);
+  assert.match(inferred.turtle, /<http:\/\/ex\/a> <http:\/\/ex\/addresses> 1 /);
+
+  // One rule set, with compiled shapes, on N-Triples.
+  const shapes = new shacl.Shapes(RULES);
+  const only = shapes.infer(GOOD, { ruleSets: ["http://ex/Counting"] });
+  assert.deepEqual(only.triples, [count]);
+  const ntriples = `<http://ex/b> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://ex/Person> .`;
+  const zero = shapes.infer(ntriples, { dataFormat: "ntriples" }).triples;
+  assert.equal(zero.length, 1);
+  assert.equal(zero[0].object.value, "0");
+  shapes.free();
+});
+
+test("validation runs the rules a shapes graph asks for", () => {
+  // Without entailment, ex:addresses is not there to be checked.
+  assert.equal(shacl.validate(GOOD, RULES).conforms, false);
+  const entailed = `${RULES} ex: sh:entailment ex:Counting .`;
+  assert.equal(shacl.validate(GOOD, entailed).conforms, true);
+  assert.equal(shacl.validate(BAD, `${RULES} ex: sh:entailment sh:RulesEntailment .`).conforms, true);
+});
+
+test("rule failures and limits are typed", () => {
+  const thrown = (fn) => {
+    try {
+      fn();
+    } catch (e) {
+      return e;
+    }
+    assert.fail("expected an error");
+  };
+  const unknown = `${PREFIXES} ex:S a sh:NodeShape ; sh:targetClass ex:Person ; sh:rule [ a ex:ScriptRule ] .`;
+  const failure = thrown(() => shacl.infer(GOOD, unknown));
+  assert.equal(failure.name, "ShaclFailure");
+  assert.equal(failure.kind, "rule");
+  assert.equal(thrown(() => shacl.validate(GOOD, `${unknown} ex: sh:entailment sh:RulesEntailment .`)).kind, "rule");
+
+  const endless = `${PREFIXES} ex:R a sh:SPARQLRule ;
+    sh:construct "CONSTRUCT { [] <http://ex/about> ?s } WHERE { ?s a <http://ex/Person> }" .`;
+  assert.equal(thrown(() => shacl.infer(GOOD, endless, { maxRuleIterations: 3 })).kind, "resourceLimit");
+  assert.equal(thrown(() => shacl.infer(GOOD, endless, { maxInferredTriples: 5 })).kind, "resourceLimit");
+  assert.equal(
+    thrown(() => shacl.validate(GOOD, `${endless} ex: sh:entailment sh:RulesEntailment .`, { maxRuleIterations: 3 })).kind,
+    "resourceLimit",
+  );
+  assert.equal(thrown(() => shacl.infer(GOOD, RULES, { ruleSets: ["http://ex/Check"] })).kind, "illFormedShapesGraph");
+  assert.equal(thrown(() => shacl.infer("not turtle", RULES)).source, "data");
+  assert.equal(thrown(() => shacl.infer(GOOD, "not turtle")).source, "shapes");
+  assert.ok(thrown(() => shacl.infer(GOOD, RULES, { ruleSets: "http://ex/Counting" })) instanceof TypeError);
+  assert.ok(thrown(() => shacl.infer(GOOD, RULES, { ruleSets: ["not an iri"] })) instanceof TypeError);
+  assert.ok(thrown(() => shacl.infer(GOOD, RULES, { maxRuleIterations: 0 })) instanceof TypeError);
 });
 
 // Blank-node labels are random per parse, so they are masked before

@@ -20,4 +20,14 @@ for text in documents:
     report = shapes.validate(text)
 ```
 
+The inference rules of a shapes graph are executed with `infer`, which returns
+the triples they infer:
+
+```python
+inferred = shacl_rs.infer(data_turtle, shapes_turtle)
+for triple in inferred["triples"]:
+    print(triple["subject"]["value"], triple["predicate"]["value"], triple["object"]["value"])
+print(inferred["turtle"])
+```
+
 Build and test from the repository root with `scripts/test-python.sh`.

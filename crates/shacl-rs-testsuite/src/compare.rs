@@ -255,6 +255,57 @@ fn multiset_diff(expected: &[String], actual: &[String]) -> (Vec<String>, Vec<St
     (missing, unexpected)
 }
 
+/// The triple whose subject, predicate and object are the three members of
+/// a list, if they can be the parts of a triple.
+pub fn triple_of(parts: &[Term]) -> Option<Triple> {
+    let [subject, Term::NamedNode(predicate), object] = parts else {
+        return None;
+    };
+    let subject = match subject {
+        Term::NamedNode(iri) => NamedOrBlankNode::NamedNode(iri.clone()),
+        Term::BlankNode(node) => NamedOrBlankNode::BlankNode(node.clone()),
+        _ => return None,
+    };
+    Some(Triple::new(subject, predicate.clone(), object.clone()))
+}
+
+/// Compares the triples that rules inferred with the expected ones, as
+/// graphs: the same triples up to the names of blank nodes, with nothing
+/// missing and nothing extra. `Err` lists the triples without blank nodes
+/// that only one side has.
+pub fn compare_triples(expected: &[Triple], actual: &[Triple]) -> Result<(), String> {
+    if canonical(expected) == canonical(actual) {
+        return Ok(());
+    }
+    let ground = |triples: &[Triple]| -> HashSet<String> {
+        triples
+            .iter()
+            .map(Triple::to_string)
+            .filter(|triple| !triple.contains("_:"))
+            .collect()
+    };
+    let (expected_ground, actual_ground) = (ground(expected), ground(actual));
+    let mut missing: Vec<&String> = expected_ground.difference(&actual_ground).collect();
+    let mut unexpected: Vec<&String> = actual_ground.difference(&expected_ground).collect();
+    missing.sort();
+    unexpected.sort();
+    let mut out = format!(
+        "the inferred triples differ from the expected ones: expected {}, got {}\n",
+        expected.iter().collect::<HashSet<_>>().len(),
+        actual.iter().collect::<HashSet<_>>().len()
+    );
+    for triple in missing {
+        out.push_str(&format!("  missing:    {triple}\n"));
+    }
+    for triple in unexpected {
+        out.push_str(&format!("  unexpected: {triple}\n"));
+    }
+    if expected_ground == actual_ground {
+        out.push_str("  the triples without blank nodes match; the others differ\n");
+    }
+    Err(out)
+}
+
 /// True if two terms are the same node for a node expression test: the same
 /// RDF term or, unless `strict`, two `xsd:decimal` literals with the same
 /// value.

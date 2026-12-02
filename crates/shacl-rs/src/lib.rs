@@ -1,4 +1,5 @@
-//! A SHACL 1.2 validation engine.
+//! A SHACL 1.2 engine: validation of data graphs against shapes graphs
+//! ([`validate`]), and the inference rules of shapes graphs ([`infer`]).
 //!
 //! ```
 //! use shacl_rs::{Options, Shapes, io, validate};
@@ -36,6 +37,7 @@ mod sparql;
 #[cfg(not(feature = "sparql"))]
 #[path = "sparql_off.rs"]
 mod sparql;
+pub mod ui;
 mod validate;
 pub mod vocab;
 
@@ -67,6 +69,14 @@ pub struct Options {
     /// `sh:or`, `sh:someValue`, `sh:memberShape` or `sh:reifierShape`.
     /// `0` turns details off.
     pub detail_depth: usize,
+    /// How often the rules of one layer may be executed while they still
+    /// infer triples. Reaching the limit fails with
+    /// [`FailureKind::ResourceLimit`]; rules that create a blank node each
+    /// time they run would otherwise never stop.
+    pub max_rule_iterations: usize,
+    /// How many triples rules may infer before the execution fails with
+    /// [`FailureKind::ResourceLimit`].
+    pub max_inferred_triples: usize,
 }
 
 impl Default for Options {
@@ -77,6 +87,8 @@ impl Default for Options {
             max_depth: 256,
             default_messages: true,
             detail_depth: 8,
+            max_rule_iterations: 1_000,
+            max_inferred_triples: 1_000_000,
         }
     }
 }
@@ -145,6 +157,11 @@ impl Shapes {
 
 /// Validates a data graph against compiled shapes.
 ///
+/// A shapes graph can ask for its inference rules to be executed first, with
+/// `sh:entailment sh:RulesEntailment` or with a rule set as the value. The
+/// data graph is then validated together with the triples the rules infer,
+/// as [`infer`] returns them; the data graph itself stays as it is.
+///
 /// `Err` is a SHACL failure: validation could not be carried out, so there is
 /// no report and the data is neither conforming nor non-conforming.
 pub fn validate(
@@ -153,6 +170,52 @@ pub fn validate(
     options: &Options,
 ) -> Result<ValidationReport, Failure> {
     validate::validate(data, &shapes.compiled, options)
+}
+
+/// Executes the inference rules of a shapes graph on a data graph and
+/// returns the inferred triples: the triples the rules produce that the data
+/// graph does not have.
+///
+/// `rule_sets` names the rule sets (`sh:RuleSet`) whose rules are executed,
+/// together with those of the rule sets they include. Without any, all rules
+/// of the shapes graph are executed.
+///
+/// The rules read the data graph together with what has been inferred so
+/// far. They are executed layer by layer (`sh:layer`), and within a layer
+/// again and again in the order of `sh:order` until nothing new is inferred;
+/// rules with `sh:runOnce true` are executed once, before the others of
+/// their layer. Triples that a rule marks with `sh:tempTriple true` are
+/// dropped at the end.
+///
+/// `Err` is a failure of the execution, for example a rule whose type this
+/// engine does not know, a query that is not valid SPARQL, or rules that do
+/// not stop inferring within [`Options::max_rule_iterations`].
+///
+/// ```
+/// use shacl_rs::{Options, Shapes, infer, io};
+///
+/// let shapes = io::parse_turtle(
+///     r#"@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.com/> .
+///        ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ;
+///            sh:rule [ a sh:TripleRule ; sh:predicate ex:kind ; sh:object ex:Human ] ."#,
+///     None,
+/// )?;
+/// let data = io::parse_turtle(
+///     "@prefix ex: <http://example.com/> . ex:alice a ex:Person .",
+///     None,
+/// )?;
+/// let inferred = infer(&data, &Shapes::compile(&shapes), &Options::default(), &[])?;
+/// assert_eq!(inferred.len(), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn infer(
+    data: &Graph,
+    shapes: &Shapes,
+    options: &Options,
+    rule_sets: &[NamedNode],
+) -> Result<Graph, Failure> {
+    let rule_sets: Vec<Term> = rule_sets.iter().cloned().map(Term::from).collect();
+    validate::infer(data, &shapes.compiled, options, &rule_sets).map(|result| result.inferred)
 }
 
 /// A node expression of a shapes graph, ready to be evaluated.
@@ -214,7 +277,9 @@ pub fn evaluate(
     )
 }
 
-/// Validates a single node against a single shape, ignoring the shape's targets.
+/// Validates a single node against a single shape, ignoring the shape's
+/// targets. As in [`validate`], rules that the shapes graph asks for with
+/// `sh:entailment` are executed first.
 pub fn validate_node(
     data: &Graph,
     shapes: &Shapes,

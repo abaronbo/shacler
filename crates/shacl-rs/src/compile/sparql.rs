@@ -210,15 +210,17 @@ pub(super) fn components(graph: &Graph, prefixes: &Prefixes<'_>) -> Vec<Componen
         .collect()
 }
 
-fn component(graph: &Graph, prefixes: &Prefixes<'_>, iri: NamedNode) -> Component {
-    let node = Term::NamedNode(iri.clone());
-    let mut problem: Option<String> = None;
-    let mut ill = |message: String| {
-        problem.get_or_insert(message);
-    };
-
+/// The parameters a constraint component or a rule template declares with
+/// `sh:parameter`, sorted by their paths. `reserved` lists the names that
+/// are taken by other pre-bound variables.
+pub(super) fn parameters(
+    graph: &Graph,
+    node: &Term,
+    reserved: &[&str],
+    ill: &mut dyn FnMut(String),
+) -> Vec<Parameter> {
     let mut parameters: Vec<Parameter> = Vec::new();
-    for declaration in sorted(graph.objects(&node, sh::PARAMETER)) {
+    for declaration in sorted(graph.objects(node, sh::PARAMETER)) {
         let paths = graph.objects(&declaration, sh::PATH);
         let [Term::NamedNode(path)] = paths.as_slice() else {
             ill(format!(
@@ -231,7 +233,7 @@ fn component(graph: &Graph, prefixes: &Prefixes<'_>, iri: NamedNode) -> Componen
             ill(format!(
                 "the local name of parameter {path} is not a SPARQL variable name"
             ));
-        } else if RESERVED_NAMES.contains(&name.as_str()) {
+        } else if reserved.contains(&name.as_str()) {
             ill(format!("a parameter cannot be named \"{name}\" ({path})"));
         } else if parameters.iter().any(|p| p.name == name) {
             ill(format!("two parameters are named \"{name}\""));
@@ -253,6 +255,17 @@ fn component(graph: &Graph, prefixes: &Prefixes<'_>, iri: NamedNode) -> Componen
         });
     }
     parameters.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
+    parameters
+}
+
+fn component(graph: &Graph, prefixes: &Prefixes<'_>, iri: NamedNode) -> Component {
+    let node = Term::NamedNode(iri.clone());
+    let mut problem: Option<String> = None;
+    let mut ill = |message: String| {
+        problem.get_or_insert(message);
+    };
+
+    let parameters = parameters(graph, &node, &RESERVED_NAMES, &mut ill);
     if !parameters.iter().any(|p| !p.optional) {
         ill("a constraint component needs at least one parameter that is not optional".to_owned());
     }

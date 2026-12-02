@@ -26,7 +26,7 @@ use spargebra::term::{
 
 use crate::path::Path;
 use crate::rdf::query::skolem_iri;
-use crate::rdf::{Graph, Literal, NamedNode, NamedOrBlankNode, Term, named};
+use crate::rdf::{Graph, Literal, NamedNode, NamedOrBlankNode, Term, Triple, named};
 use crate::vocab::xsd;
 
 /// True: this build can run SPARQL queries.
@@ -98,11 +98,15 @@ impl QueryError {
 
 type Checked = Result<(), QueryError>;
 
-/// The two query forms SHACL uses.
+/// The query forms SHACL uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Form {
     Select,
     Ask,
+    /// The query of a SPARQL rule. Without variables to pre-bind, it is not
+    /// held to the restrictions that pre-binding brings, and `$PATH` is an
+    /// ordinary variable in it.
+    Construct,
 }
 
 /// A query from a shapes graph, parsed and checked.
@@ -171,18 +175,33 @@ impl Query {
                     pattern, dataset, ..
                 },
                 Form::Ask,
+            )
+            | (
+                spargebra::Query::Construct {
+                    pattern, dataset, ..
+                },
+                Form::Construct,
             ) => (pattern, dataset),
             (_, Form::Select) => {
                 return Err(QueryError::invalid("the query must be a SELECT query"));
             }
             (_, Form::Ask) => return Err(QueryError::invalid("the query must be an ASK query")),
+            (_, Form::Construct) => {
+                return Err(QueryError::invalid("the query must be a CONSTRUCT query"));
+            }
         };
         if dataset.is_some() {
             return Err(QueryError::unsupported(
                 "FROM and FROM NAMED are not supported: queries run against the data graph",
             ));
         }
-        check_pattern(pattern, prebound, declared)?;
+        let limits = Limits {
+            prebound,
+            declared,
+            path: form != Form::Construct,
+            prebinding: form != Form::Construct || !prebound.is_empty(),
+        };
+        check_pattern(pattern, &limits)?;
         let projected = projection(pattern);
         let mut assigned = Vec::new();
         assigned_variables(pattern, &mut assigned);
@@ -195,6 +214,7 @@ impl Query {
                 &Rewrite {
                     leaf: &|leaf| leaf,
                     call: &|name, arguments| optional_arguments(declared, name, arguments),
+                    now: None,
                 },
             );
         }
@@ -231,7 +251,7 @@ impl Query {
     /// Runs the query over `data` with the given variables pre-bound.
     fn run<'a>(
         &self,
-        engine: &Engine,
+        engine: &'a Engine,
         data: &'a Graph,
         bindings: &[(&str, &Term)],
     ) -> Result<QueryResults<'a>, String> {
@@ -252,19 +272,52 @@ impl Query {
             .iter()
             .map(|(_, term)| Some(ground(term)))
             .collect();
+        let construct = matches!(query, spargebra::Query::Construct { .. });
         let pattern = pattern_of(&mut query);
         *pattern = map_pattern(
             std::mem::take(pattern),
-            &Rewrite::leaves(&|leaf| {
-                let leaf = zero_length(leaf, &variables);
-                if variables.is_empty() {
-                    leaf
-                } else {
-                    insert_values(leaf, &variables, &row)
-                }
-            }),
+            &Rewrite {
+                leaf: &|leaf| {
+                    let leaf = zero_length(leaf, &variables);
+                    if variables.is_empty() {
+                        leaf
+                    } else {
+                        insert_values(leaf, &variables, &row)
+                    }
+                },
+                call: &|_, arguments| arguments,
+                now: engine.now.as_ref(),
+            },
         );
+        // The template of a CONSTRUCT query can use a pre-bound variable
+        // that no pattern binds, as in `CONSTRUCT { $this a ex:T } WHERE {}`.
+        // Joining the solutions with the pre-bound values gives it its value
+        // there too.
+        if construct && !variables.is_empty() {
+            *pattern = GraphPattern::Join {
+                left: Box::new(GraphPattern::Values {
+                    variables,
+                    bindings: vec![row],
+                }),
+                right: Box::new(std::mem::take(pattern)),
+            };
+        }
         engine.execute(data, &query)
+    }
+
+    /// The triples of a CONSTRUCT query.
+    pub fn construct(
+        &self,
+        engine: &Engine,
+        data: &Graph,
+        bindings: &[(&str, &Term)],
+    ) -> Result<Vec<Triple>, String> {
+        let QueryResults::Graph(triples) = self.run(engine, data, bindings)? else {
+            return Err("the query is not a CONSTRUCT query".to_owned());
+        };
+        triples
+            .map(|triple| triple.map_err(|e| e.to_string()))
+            .collect()
     }
 
     /// The solutions of a SELECT query.
@@ -558,6 +611,8 @@ struct Rewrite<'a> {
     leaf: &'a dyn Fn(GraphPattern) -> GraphPattern,
     /// Applied to the arguments of every call of a function named by an IRI.
     call: &'a dyn Fn(&NamedNode, Vec<Expression>) -> Vec<Expression>,
+    /// What every call of `NOW()` is replaced by.
+    now: Option<&'a Literal>,
 }
 
 impl<'a> Rewrite<'a> {
@@ -566,6 +621,7 @@ impl<'a> Rewrite<'a> {
         Self {
             leaf,
             call: &|_, arguments| arguments,
+            now: None,
         }
     }
 }
@@ -736,6 +792,10 @@ fn map_expression(expression: Expression, rewrite: &Rewrite<'_>) -> Expression {
         E::Not(e) => E::Not(sub(e)),
         E::If(c, t, e) => E::If(sub(c), sub(t), sub(e)),
         E::Coalesce(list) => E::Coalesce(all(list)),
+        E::FunctionCall(Function::Now, arguments) if arguments.is_empty() => match rewrite.now {
+            Some(now) => E::Literal(now.clone()),
+            None => E::FunctionCall(Function::Now, arguments),
+        },
         E::FunctionCall(function, arguments) => {
             let arguments = all(arguments);
             let arguments = match &function {
@@ -753,33 +813,46 @@ fn misplaced_path() -> QueryError {
     QueryError::invalid("$PATH may only be used as the predicate of a triple pattern")
 }
 
-fn check_variable(variable: &Variable) -> Checked {
-    if variable.as_str() == PATH {
+/// What a query from a shapes graph is checked against.
+struct Limits<'a> {
+    /// The variables that may be pre-bound when the query runs.
+    prebound: &'a [&'a str],
+    /// The functions the shapes graph declares.
+    declared: &'a Declared,
+    /// True if `$PATH` stands for the path of a property shape.
+    path: bool,
+    /// True if the query runs with pre-bound variables, which rules out
+    /// `MINUS`.
+    prebinding: bool,
+}
+
+fn check_variable(variable: &Variable, limits: &Limits<'_>) -> Checked {
+    if limits.path && variable.as_str() == PATH {
         return Err(misplaced_path());
     }
     Ok(())
 }
 
 /// A subject or object: `$PATH` must not appear in it, at any depth.
-fn check_term(term: &TermPattern) -> Checked {
+fn check_term(term: &TermPattern, limits: &Limits<'_>) -> Checked {
     match term {
-        TermPattern::Variable(variable) => check_variable(variable),
+        TermPattern::Variable(variable) => check_variable(variable, limits),
         TermPattern::Triple(triple) => {
-            if is_path_variable(&triple.predicate) {
+            if limits.path && is_path_variable(&triple.predicate) {
                 return Err(misplaced_path());
             }
-            check_term(&triple.subject)?;
-            check_term(&triple.object)
+            check_term(&triple.subject, limits)?;
+            check_term(&triple.object, limits)
         }
         _ => Ok(()),
     }
 }
 
-fn check_pattern(pattern: &GraphPattern, prebound: &[&str], declared: &Declared) -> Checked {
+fn check_pattern(pattern: &GraphPattern, limits: &Limits<'_>) -> Checked {
     use GraphPattern as P;
-    let is_prebound = |variable: &Variable| prebound.contains(&variable.as_str());
+    let is_prebound = |variable: &Variable| limits.prebound.contains(&variable.as_str());
     let assigned = |variable: &Variable| -> Checked {
-        check_variable(variable)?;
+        check_variable(variable, limits)?;
         if is_prebound(variable) {
             return Err(QueryError::invalid(format!(
                 "the pre-bound variable ${} must not be assigned with AS",
@@ -791,25 +864,29 @@ fn check_pattern(pattern: &GraphPattern, prebound: &[&str], declared: &Declared)
     match pattern {
         P::Bgp { patterns } => {
             for triple in patterns {
-                check_term(&triple.subject)?;
-                check_term(&triple.object)?;
+                check_term(&triple.subject, limits)?;
+                check_term(&triple.object, limits)?;
             }
             Ok(())
         }
         P::Path {
             subject, object, ..
         } => {
-            check_term(subject)?;
-            check_term(object)
+            check_term(subject, limits)?;
+            check_term(object, limits)
         }
-        P::Minus { .. } => Err(QueryError::invalid(
+        P::Minus { .. } if limits.prebinding => Err(QueryError::invalid(
             "MINUS is not allowed in a query with pre-bound variables",
         )),
+        P::Minus { left, right } => {
+            check_pattern(left, limits)?;
+            check_pattern(right, limits)
+        }
         // SHACL lets a processor refuse SERVICE, and requires a failure then.
         P::Service { .. } => Err(QueryError::invalid("SERVICE is not supported")),
         P::Values { variables, .. } => {
             for variable in variables {
-                check_variable(variable)?;
+                check_variable(variable, limits)?;
                 if is_prebound(variable) {
                     return Err(QueryError::invalid(format!(
                         "VALUES must not mention the pre-bound variable ${}",
@@ -820,30 +897,30 @@ fn check_pattern(pattern: &GraphPattern, prebound: &[&str], declared: &Declared)
             Ok(())
         }
         P::Graph { name, inner } => {
-            if is_path_variable(name) {
+            if limits.path && is_path_variable(name) {
                 return Err(misplaced_path());
             }
-            check_pattern(inner, prebound, declared)
+            check_pattern(inner, limits)
         }
         P::Join { left, right } | P::Union { left, right } | P::Lateral { left, right } => {
-            check_pattern(left, prebound, declared)?;
-            check_pattern(right, prebound, declared)
+            check_pattern(left, limits)?;
+            check_pattern(right, limits)
         }
         P::LeftJoin {
             left,
             right,
             expression,
         } => {
-            check_pattern(left, prebound, declared)?;
-            check_pattern(right, prebound, declared)?;
+            check_pattern(left, limits)?;
+            check_pattern(right, limits)?;
             match expression {
-                Some(expression) => check_expression(expression, prebound, declared),
+                Some(expression) => check_expression(expression, limits),
                 None => Ok(()),
             }
         }
         P::Filter { expr, inner } => {
-            check_expression(expr, prebound, declared)?;
-            check_pattern(inner, prebound, declared)
+            check_expression(expr, limits)?;
+            check_pattern(inner, limits)
         }
         P::Extend {
             inner,
@@ -851,46 +928,46 @@ fn check_pattern(pattern: &GraphPattern, prebound: &[&str], declared: &Declared)
             expression,
         } => {
             assigned(variable)?;
-            check_expression(expression, prebound, declared)?;
-            check_pattern(inner, prebound, declared)
+            check_expression(expression, limits)?;
+            check_pattern(inner, limits)
         }
         P::OrderBy { inner, expression } => {
             for order in expression {
                 let (OrderExpression::Asc(e) | OrderExpression::Desc(e)) = order;
-                check_expression(e, prebound, declared)?;
+                check_expression(e, limits)?;
             }
-            check_pattern(inner, prebound, declared)
+            check_pattern(inner, limits)
         }
         P::Project { inner, .. }
         | P::Distinct { inner }
         | P::Reduced { inner }
-        | P::Slice { inner, .. } => check_pattern(inner, prebound, declared),
+        | P::Slice { inner, .. } => check_pattern(inner, limits),
         P::Group {
             inner,
             variables,
             aggregates,
         } => {
             for variable in variables {
-                check_variable(variable)?;
+                check_variable(variable, limits)?;
             }
             for (variable, aggregate) in aggregates {
                 assigned(variable)?;
                 if let AggregateExpression::FunctionCall { expr, .. } = aggregate {
-                    check_expression(expr, prebound, declared)?;
+                    check_expression(expr, limits)?;
                 }
             }
-            check_pattern(inner, prebound, declared)
+            check_pattern(inner, limits)
         }
     }
 }
 
-fn check_expression(expression: &Expression, prebound: &[&str], declared: &Declared) -> Checked {
+fn check_expression(expression: &Expression, limits: &Limits<'_>) -> Checked {
     use Expression as E;
-    let check = |e: &E| check_expression(e, prebound, declared);
+    let check = |e: &E| check_expression(e, limits);
     match expression {
         E::NamedNode(_) | E::Literal(_) => Ok(()),
-        E::Variable(variable) | E::Bound(variable) => check_variable(variable),
-        E::Exists(pattern) => check_pattern(pattern, prebound, declared),
+        E::Variable(variable) | E::Bound(variable) => check_variable(variable, limits),
+        E::Exists(pattern) => check_pattern(pattern, limits),
         E::Or(l, r)
         | E::And(l, r)
         | E::Equal(l, r)
@@ -917,7 +994,7 @@ fn check_expression(expression: &Expression, prebound: &[&str], declared: &Decla
             check(e)
         }
         E::FunctionCall(Function::Custom(name), _)
-            if !CASTS.contains(&name.as_str()) && !declared.contains_key(name.as_str()) =>
+            if !CASTS.contains(&name.as_str()) && !limits.declared.contains_key(name.as_str()) =>
         {
             Err(QueryError::unsupported(format!(
                 "the function <{}> is not available: it is neither built in nor declared in the shapes graph as a list parameter function with a sh:bodyExpression",
@@ -1040,14 +1117,56 @@ fn assigned_in_expression(expression: &Expression, found: &mut Vec<String>) {
 
 // The evaluator, and the queries the engine builds itself.
 
+/// What the queries of rules see besides the data graph.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RuleScope {
+    /// The base graph: the data graph without the inferred triples, which a
+    /// query reads as the named graph `urn:graph:base`.
+    pub base: Option<Graph>,
+    /// The value of `NOW()`, which is the same in every rule while a rule
+    /// set is executed.
+    pub now: Option<Literal>,
+}
+
+impl RuleScope {
+    /// The scope for one execution of a rule set over `base`.
+    pub fn new(base: &Graph) -> Self {
+        Self {
+            base: Some(base.clone()),
+            now: now(),
+        }
+    }
+}
+
+/// The current time as the evaluator reports it.
+fn now() -> Option<Literal> {
+    let variable = Variable::new_unchecked("now");
+    let pattern = GraphPattern::Extend {
+        inner: Box::default(),
+        variable: variable.clone(),
+        expression: Expression::FunctionCall(Function::Now, Vec::new()),
+    };
+    let column = Engine::new(Vec::new(), RuleScope::default())
+        .column(&Graph::new(), pattern, &variable)
+        .ok()?;
+    match column.into_iter().next().flatten() {
+        Some(Term::Literal(now)) => Some(now),
+        _ => None,
+    }
+}
+
 /// Runs queries, with the functions a shapes graph declares.
 pub(crate) struct Engine {
     evaluator: QueryEvaluator,
+    /// The named graph `urn:graph:base`, while rules are executed.
+    base: Option<Graph>,
+    /// What `NOW()` is replaced by, while rules are executed.
+    now: Option<Literal>,
 }
 
 impl Engine {
     /// An engine that knows the given functions besides the built-in ones.
-    pub fn new(functions: Vec<(NamedNode, CustomFunction)>) -> Self {
+    pub fn new(functions: Vec<(NamedNode, CustomFunction)>, scope: RuleScope) -> Self {
         let mut evaluator = QueryEvaluator::new();
         for (name, function) in functions {
             evaluator = evaluator.with_custom_function(name, move |arguments: &[Term]| {
@@ -1063,17 +1182,21 @@ impl Engine {
                 function(&values)
             });
         }
-        Self { evaluator }
+        Self {
+            evaluator,
+            base: scope.base,
+            now: scope.now,
+        }
     }
 
     fn execute<'a>(
-        &self,
+        &'a self,
         data: &'a Graph,
         query: &spargebra::Query,
     ) -> Result<QueryResults<'a>, String> {
         self.evaluator
             .prepare(query)
-            .execute(data.query_dataset())
+            .execute(data.query_dataset(self.base.as_ref()))
             .map_err(|e| e.to_string())
     }
 
@@ -1422,7 +1545,11 @@ mod tests {
 
     fn rows(query: &Query, data: &Graph, this: &Term) -> Vec<Solution> {
         query
-            .select(&Engine::new(Vec::new()), data, &[("this", this)])
+            .select(
+                &Engine::new(Vec::new(), RuleScope::default()),
+                data,
+                &[("this", this)],
+            )
             .unwrap()
     }
 

@@ -18,8 +18,8 @@ graph uses a feature the engine reports as not implemented.
 | `core/property` | 64 | 64 | 0 | 0 |
 | `core/targets` | 11 | 11 | 0 | 0 |
 | `core/validation-reports` | 3 | 3 | 0 | 0 |
-| `inference-rules` | 42 | 0 | 0 | 42 |
-| `inference-rules/rdfs` | 6 | 0 | 0 | 6 |
+| `inference-rules` | 42 | 42 | 0 | 0 |
+| `inference-rules/rdfs` | 6 | 6 | 0 | 0 |
 | `node-expr/constraints` | 8 | 8 | 0 | 0 |
 | `node-expr/custom` | 22 | 22 | 0 | 0 |
 | `node-expr/shnex` | 142 | 142 | 0 | 0 |
@@ -31,8 +31,8 @@ graph uses a feature the engine reports as not implemented.
 | `sparql/property` | 5 | 5 | 0 | 0 |
 | `sparql/scope-interactions` | 55 | 55 | 0 | 0 |
 | `sparql/targets` | 1 | 1 | 0 | 0 |
-| `ui/ordering` | 4 | 0 | 0 | 4 |
-| **Total** | **609** | **557** | **0** | **52** |
+| `ui/ordering` | 4 | 4 | 0 | 0 |
+| **Total** | **609** | **609** | **0** | **0** |
 
 ## Passing by value
 

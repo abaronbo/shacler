@@ -76,6 +76,30 @@ impl Graph {
         self.view().iter().map(|t| t.into_owned())
     }
 
+    /// True if the triple is in the graph.
+    pub fn contains_triple(&self, triple: &Triple) -> bool {
+        self.view().contains(triple)
+    }
+
+    /// Adds a triple; returns false if it was already there.
+    ///
+    /// A graph that shares its triples with a clone copies them first, so
+    /// the clone stays as it was.
+    pub(crate) fn insert(&mut self, triple: &Triple) -> bool {
+        if self.contains_triple(triple) {
+            return false;
+        }
+        Arc::make_mut(&mut self.ds).insert(triple.as_ref().in_graph(GraphNameRef::DefaultGraph))
+    }
+
+    /// Removes a triple; returns false if it was not there.
+    pub(crate) fn remove(&mut self, triple: &Triple) -> bool {
+        if !self.contains_triple(triple) {
+            return false;
+        }
+        Arc::make_mut(&mut self.ds).remove(triple.as_ref().in_graph(GraphNameRef::DefaultGraph))
+    }
+
     /// The objects of the triples `(subject, predicate, ?)`.
     ///
     /// Literals and triple terms are never subjects, so they yield nothing.
@@ -377,28 +401,99 @@ pub(crate) mod query {
         }
     }
 
-    /// A graph as a SPARQL dataset: its triples are the default graph, and
-    /// there are no named graphs.
+    /// The name under which the rules of a shapes graph see the base graph:
+    /// the data graph without the inferred triples.
+    pub(crate) const BASE_GRAPH: &str = "urn:graph:base";
+
+    /// A graph as a SPARQL dataset: its triples are the default graph. There
+    /// is one named graph at most, [`BASE_GRAPH`], with the triples of
+    /// another graph.
     #[derive(Clone, Copy)]
-    pub(crate) struct QueryDataset<'a>(&'a Dataset);
+    pub(crate) struct QueryDataset<'a> {
+        default: &'a Dataset,
+        base: Option<&'a Dataset>,
+    }
 
     impl Graph {
-        /// The graph as a SPARQL dataset.
-        pub(crate) fn query_dataset(&self) -> QueryDataset<'_> {
-            QueryDataset(&self.ds)
+        /// The graph as a SPARQL dataset, with `base` as the named graph
+        /// [`BASE_GRAPH`] if there is one.
+        pub(crate) fn query_dataset<'a>(&'a self, base: Option<&'a Graph>) -> QueryDataset<'a> {
+            QueryDataset {
+                default: &self.ds,
+                base: base.map(|graph| &*graph.ds),
+            }
         }
     }
 
     type Quads<'a> = Box<dyn Iterator<Item = Result<InternalQuad<QueryTerm<'a>>, Infallible>> + 'a>;
 
-    #[expect(clippy::unnecessary_wraps)]
-    fn internal(quad: QuadRef<'_>) -> Result<InternalQuad<QueryTerm<'_>>, Infallible> {
-        Ok(InternalQuad {
-            subject: QueryTerm::Borrowed(quad.subject.into()),
-            predicate: QueryTerm::Borrowed(quad.predicate.into()),
-            object: QueryTerm::Borrowed(quad.object),
-            graph_name: None,
-        })
+    /// The triples of a graph that match a pattern, as quads of the graph
+    /// `name`; `None` is the default graph.
+    fn scan<'a>(
+        dataset: &'a Dataset,
+        subject: Option<&QueryTerm<'a>>,
+        predicate: Option<&QueryTerm<'a>>,
+        object: Option<&QueryTerm<'a>>,
+        name: Option<QueryTerm<'a>>,
+    ) -> Quads<'a> {
+        let nothing = || -> Quads<'a> { Box::new(std::iter::empty()) };
+        let internal = move |quad: QuadRef<'a>| {
+            Ok(InternalQuad {
+                subject: QueryTerm::Borrowed(quad.subject.into()),
+                predicate: QueryTerm::Borrowed(quad.predicate.into()),
+                object: QueryTerm::Borrowed(quad.object),
+                graph_name: name.clone(),
+            })
+        };
+        // A graph keeps its triples in the default graph of its dataset.
+        let default = |quad: &QuadRef<'_>| quad.graph_name == GraphNameRef::DefaultGraph;
+        // A predicate is always an IRI.
+        let predicate = match predicate.map(QueryTerm::as_ref) {
+            None => None,
+            Some(TermRef::NamedNode(p)) => Some(p.into_owned()),
+            Some(_) => return nothing(),
+        };
+        if let Some(subject) = subject {
+            let subject = match subject.as_ref() {
+                TermRef::NamedNode(s) => NamedOrBlankNodeRef::NamedNode(s),
+                TermRef::BlankNode(s) => NamedOrBlankNodeRef::BlankNode(s),
+                _ => return nothing(),
+            };
+            let object = object.cloned();
+            Box::new(
+                dataset
+                    .quads_for_subject(subject)
+                    .filter(move |quad| {
+                        default(quad)
+                            && predicate
+                                .as_ref()
+                                .is_none_or(|p| p.as_ref() == quad.predicate)
+                            && object.as_ref().is_none_or(|o| o.as_ref() == quad.object)
+                    })
+                    .map(internal),
+            )
+        } else if let Some(object) = object {
+            Box::new(
+                dataset
+                    .quads_for_object(object.as_ref())
+                    .filter(move |quad| {
+                        default(quad)
+                            && predicate
+                                .as_ref()
+                                .is_none_or(|p| p.as_ref() == quad.predicate)
+                    })
+                    .map(internal),
+            )
+        } else if let Some(predicate) = predicate {
+            Box::new(
+                dataset
+                    .quads_for_predicate(predicate.as_ref())
+                    .filter(default)
+                    .map(internal),
+            )
+        } else {
+            Box::new(dataset.iter().filter(default).map(internal))
+        }
     }
 
     impl<'a> QueryableDataset<'a> for QueryDataset<'a> {
@@ -413,60 +508,16 @@ pub(crate) mod query {
             graph_name: Option<Option<&QueryTerm<'a>>>,
         ) -> impl Iterator<Item = Result<InternalQuad<QueryTerm<'a>>, Infallible>> + use<'a>
         {
-            let dataset: &'a Dataset = self.0;
-            let nothing = || -> Quads<'a> { Box::new(std::iter::empty()) };
-            // Everything is in the default graph.
-            if graph_name != Some(None) {
-                return nothing();
-            }
-            let default = |quad: &QuadRef<'_>| quad.graph_name == GraphNameRef::DefaultGraph;
-            // A predicate is always an IRI.
-            let predicate = match predicate.map(QueryTerm::as_ref) {
-                None => None,
-                Some(TermRef::NamedNode(p)) => Some(p.into_owned()),
-                Some(_) => return nothing(),
-            };
-            if let Some(subject) = subject {
-                let subject = match subject.as_ref() {
-                    TermRef::NamedNode(s) => NamedOrBlankNodeRef::NamedNode(s),
-                    TermRef::BlankNode(s) => NamedOrBlankNodeRef::BlankNode(s),
-                    _ => return nothing(),
-                };
-                let object = object.cloned();
-                let quads: Quads<'a> = Box::new(
-                    dataset
-                        .quads_for_subject(subject)
-                        .filter(move |quad| {
-                            default(quad)
-                                && predicate
-                                    .as_ref()
-                                    .is_none_or(|p| p.as_ref() == quad.predicate)
-                                && object.as_ref().is_none_or(|o| o.as_ref() == quad.object)
-                        })
-                        .map(internal),
-                );
-                quads
-            } else if let Some(object) = object {
-                Box::new(
-                    dataset
-                        .quads_for_object(object.as_ref())
-                        .filter(move |quad| {
-                            default(quad)
-                                && predicate
-                                    .as_ref()
-                                    .is_none_or(|p| p.as_ref() == quad.predicate)
-                        })
-                        .map(internal),
-                )
-            } else if let Some(predicate) = predicate {
-                Box::new(
-                    dataset
-                        .quads_for_predicate(predicate.as_ref())
-                        .filter(default)
-                        .map(internal),
-                )
-            } else {
-                Box::new(dataset.iter().filter(default).map(internal))
+            let base_name =
+                || QueryTerm::Owned(Term::NamedNode(NamedNode::new_unchecked(BASE_GRAPH)));
+            match (graph_name, self.base) {
+                (Some(None), _) => scan(self.default, subject, predicate, object, None),
+                // Any named graph, or the one named graph there is.
+                (None, Some(base)) => scan(base, subject, predicate, object, Some(base_name())),
+                (Some(Some(name)), Some(base)) if *name == base_name() => {
+                    scan(base, subject, predicate, object, Some(base_name()))
+                }
+                _ => Box::new(std::iter::empty()),
             }
         }
 

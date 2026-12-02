@@ -1,7 +1,9 @@
-//! `shacl-rs`: validate RDF data against SHACL 1.2 shapes from the command line.
+//! `shacl-rs`: validate RDF data against SHACL 1.2 shapes from the command
+//! line, or execute the inference rules of a shapes graph.
 //!
-//! Exit status: 0 if the data conforms, 1 if it does not, 2 if validation
-//! could not be carried out (unreadable input, or a SHACL failure).
+//! Exit status of `validate`: 0 if the data conforms, 1 if it does not, 2 if
+//! validation could not be carried out (unreadable input, or a SHACL
+//! failure). Exit status of `infer`: 0 if the rules were executed, 2 if not.
 
 use std::fmt::Write as _;
 use std::path::{Path as FilePath, PathBuf};
@@ -27,6 +29,80 @@ enum Command {
     /// Exits with 0 if the data conforms, 1 if it does not, and 2 if
     /// validation could not be carried out.
     Validate(ValidateArgs),
+    /// Execute the inference rules of a shapes graph on a data graph and
+    /// print the triples they infer.
+    ///
+    /// Exits with 0 if the rules were executed and 2 if they could not be.
+    Infer(InferArgs),
+}
+
+/// Settings that validation and inference share.
+#[derive(clap::Args)]
+struct EngineArgs {
+    /// Also use rdfs:subClassOf triples from the shapes graph when deciding
+    /// whether a node is an instance of a class.
+    #[arg(long)]
+    subclass_of_in_shapes_graph: bool,
+
+    /// How deeply shapes may nest before the run is abandoned.
+    #[arg(long, value_name = "N", default_value_t = Options::default().max_depth)]
+    max_depth: usize,
+
+    /// How often the rules of a layer may be executed while they still infer
+    /// triples, before the run is abandoned.
+    #[arg(long, value_name = "N", default_value_t = Options::default().max_rule_iterations)]
+    max_rule_iterations: usize,
+
+    /// How many triples rules may infer before the run is abandoned.
+    #[arg(long, value_name = "N", default_value_t = Options::default().max_inferred_triples)]
+    max_inferred_triples: usize,
+}
+
+impl EngineArgs {
+    fn options(&self) -> Options {
+        Options {
+            subclass_of_in_shapes_graph: self.subclass_of_in_shapes_graph,
+            max_depth: self.max_depth,
+            max_rule_iterations: self.max_rule_iterations,
+            max_inferred_triples: self.max_inferred_triples,
+            ..Options::default()
+        }
+    }
+}
+
+#[derive(clap::Args)]
+struct InferArgs {
+    /// The data graph: a Turtle (.ttl) or N-Triples (.nt) file.
+    #[arg(short, long, value_name = "FILE")]
+    data: PathBuf,
+
+    /// The shapes graph with the rules. Defaults to the data file, for files
+    /// that hold both.
+    #[arg(short, long, value_name = "FILE")]
+    shapes: Option<PathBuf>,
+
+    /// A rule set (sh:RuleSet) whose rules are executed, with the rules of
+    /// the rule sets it includes. Can be given several times. Without it,
+    /// all rules of the shapes graph are executed.
+    #[arg(long, value_name = "IRI")]
+    rule_set: Vec<String>,
+
+    /// How to print the triples.
+    #[arg(short, long, value_enum, default_value_t = GraphFormat::Turtle)]
+    format: GraphFormat,
+
+    /// Print the data graph together with the inferred triples.
+    #[arg(long)]
+    with_data: bool,
+
+    #[command(flatten)]
+    engine: EngineArgs,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum GraphFormat {
+    Turtle,
+    Ntriples,
 }
 
 #[derive(clap::Args)]
@@ -48,11 +124,6 @@ struct ValidateArgs {
     #[arg(long, value_enum, value_name = "SEVERITY", num_args = 1..)]
     allow_severity: Vec<Severity>,
 
-    /// Also use rdfs:subClassOf triples from the shapes graph when deciding
-    /// whether a node is an instance of a class.
-    #[arg(long)]
-    subclass_of_in_shapes_graph: bool,
-
     /// Do not explain results with nested results (sh:detail).
     #[arg(long)]
     no_details: bool,
@@ -61,9 +132,8 @@ struct ValidateArgs {
     #[arg(long)]
     no_default_messages: bool,
 
-    /// How deeply shapes may nest before validation is abandoned.
-    #[arg(long, value_name = "N", default_value_t = Options::default().max_depth)]
-    max_depth: usize,
+    #[command(flatten)]
+    engine: EngineArgs,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -97,8 +167,11 @@ impl Severity {
 
 fn main() -> ExitCode {
     let Cli { command } = Cli::parse();
-    let Command::Validate(args) = command;
-    match validate(&args) {
+    let outcome = match command {
+        Command::Validate(args) => validate(&args),
+        Command::Infer(args) => infer(&args).map(|()| true),
+    };
+    match outcome {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(message) => {
@@ -108,10 +181,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs the validation and prints the report. Returns whether the data conforms.
-fn validate(args: &ValidateArgs) -> Result<bool, String> {
-    let data = read_graph(&args.data)?;
-    let shapes_graph = match &args.shapes {
+/// Reads the data graph and compiles the shapes graph, which is the data
+/// graph itself if no shapes file is given.
+fn load(data: &FilePath, shapes: Option<&PathBuf>) -> Result<(Graph, Shapes), String> {
+    let data = read_graph(data)?;
+    let shapes_graph = match shapes {
         Some(path) => read_graph(path)?,
         None => data.clone(),
     };
@@ -128,6 +202,34 @@ fn validate(args: &ValidateArgs) -> Result<bool, String> {
             diagnostic.message
         );
     }
+    Ok((data, shapes))
+}
+
+/// Executes the rules and prints the inferred triples.
+fn infer(args: &InferArgs) -> Result<(), String> {
+    let (data, shapes) = load(&args.data, args.shapes.as_ref())?;
+    let rule_sets = args
+        .rule_set
+        .iter()
+        .map(|iri| NamedNode::new(iri).map_err(|e| format!("--rule-set {iri}: {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let inferred = shacl_rs::infer(&data, &shapes, &args.engine.options(), &rule_sets)
+        .map_err(|f| f.to_string())?;
+    let graph: Graph = if args.with_data {
+        data.triples().chain(inferred.triples()).collect()
+    } else {
+        inferred
+    };
+    match args.format {
+        GraphFormat::Turtle => print!("{}", io::to_turtle(&graph, &[])),
+        GraphFormat::Ntriples => print!("{}", io::to_ntriples(&graph)),
+    }
+    Ok(())
+}
+
+/// Runs the validation and prints the report. Returns whether the data conforms.
+fn validate(args: &ValidateArgs) -> Result<bool, String> {
+    let (data, shapes) = load(&args.data, args.shapes.as_ref())?;
 
     let conformance_disallows = (!args.allow_severity.is_empty()).then(|| {
         Severity::ALL
@@ -138,14 +240,13 @@ fn validate(args: &ValidateArgs) -> Result<bool, String> {
     });
     let options = Options {
         conformance_disallows,
-        subclass_of_in_shapes_graph: args.subclass_of_in_shapes_graph,
-        max_depth: args.max_depth,
         default_messages: !args.no_default_messages,
         detail_depth: if args.no_details {
             0
         } else {
             Options::default().detail_depth
         },
+        ..args.engine.options()
     };
     let report = shacl_rs::validate(&data, &shapes, &options).map_err(|f| f.to_string())?;
     match args.format {

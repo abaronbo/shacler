@@ -5,7 +5,7 @@ the project stands, what was decided and should not be reopened, how to work in
 the repository, and what to build next, in order, with the facts already
 gathered for each step.
 
-Last updated 2026-12-02, after M5. Read [README.md](README.md) first for what
+Last updated 2026-12-02, after M6. Read [README.md](README.md) first for what
 the project is and how to run it.
 
 ## 1. Where things stand
@@ -18,21 +18,23 @@ the project is and how to run it.
 | M3 | WebAssembly/JavaScript and Python packages | Done: both match the native engine on all 287 validate cases |
 | M4 | SHACL-SPARQL | Done: all 94 tests of SPARQL validation and the SPARQL node expressions |
 | M5 | Node expressions | Done: all 284 node expression tests and the 5 custom SPARQL function tests |
-| M6 | Inference rules, UI ordering | Not started |
+| M6 | Inference rules, UI ordering | Done: all 48 inference rule tests and the 4 UI ordering tests |
 | M7 | SPARQL-RL text rules language | Not started, optional |
 | M8 | Dynamic SHACL | Not started; last, by the owner's decision |
 
-The W3C suite's main manifest has 609 tests. Their state today
+The W3C suite's main manifest has 609 tests, and all of them pass
 (`CONFORMANCE.md` has the per-folder table):
 
-| Test type | Count | Passing | Needed for the rest |
+| Test type | Count | Passing | Notes |
 | --- | ---: | ---: | --- |
-| `sht:Validate` requiring Core | 174 | 174 | — |
-| `sht:Validate` in `sparql/` | 99 | 99 | — |
-| `sht:Validate` in `node-expr/constraints` | 8 | 8 | — |
-| `sht:EvalNodeExpr` | 276 | 276 | —; 6 of them by value, see section 5 |
-| `sht:Infer` and `sht:Validate` in `inference-rules/` | 48 | 0 | M6, plus a new test handler |
-| `sht:EvalOrder` in `ui/` | 4 | 0 | M6, plus a new test handler |
+| `sht:Validate` requiring Core | 174 | 174 | |
+| `sht:Validate` in `sparql/` | 99 | 99 | |
+| `sht:Validate` in `node-expr/constraints` | 8 | 8 | |
+| `sht:EvalNodeExpr` | 276 | 276 | 6 of them by value, see section 5 |
+| `sht:Infer` and `sht:Validate` in `inference-rules/` | 48 | 48 | 42 and 6 |
+| `sht:EvalOrder` in `ui/` | 4 | 4 | all still `sht:proposed` |
+
+What the main manifest does not include is the SPARQL-RL suite (section 7).
 
 The git history is local only: there is no remote, and nothing has been pushed
 or published.
@@ -99,15 +101,17 @@ Rules the code follows. Keep them, or change them deliberately and say so.
    so 256 nesting levels fit in a 2 MB debug stack. A test guards this
    (`deep_nesting_fails_instead_of_overflowing_the_stack`).
 7. **The test list is a ratchet.** `crates/shacl-rs-testsuite/ignored.toml`
-   lists what is expected not to pass, with reasons. When a milestone lands,
-   remove its folder line; individual stragglers go back in by exact id with
-   the reason. The comparison code has negative controls in
+   lists what is expected not to pass, with reasons. It is empty since M6.
+   If a suite update brings tests that do not pass, list them by exact id
+   with the reason, or a new folder by its path. The comparison code has negative controls in
    `tests/compare_controls.rs`; extend them when the comparison changes.
 8. **Bindings stay thin and identical.** Both return the structure of
    `ValidationReport::to_json`. A new option goes into `Options`, then into
    the CLI, `shacl-rs-js` and `shacl-rs-py` (plus the `.pyi` stub and the
    TypeScript block), and into the binding tests. A new result field or
-   failure kind needs the same two type declarations updated.
+   failure kind needs the same two type declarations updated. `infer`
+   follows the same rule: both packages return `triples` (from
+   `report::triples_to_json`) and `turtle`.
 9. **One commit per finished step**, message ending with the co-author line
    used in the existing history. Regenerate `CONFORMANCE.md` in that commit.
 10. **The engine builds without SPARQL.** `sparql_off.rs` stands in for
@@ -177,7 +181,7 @@ How it is built, for whoever changes it:
   required) and `sep-0002` (dates, times and durations in expressions).
 - **WebAssembly.** `spareval` reads the clock on every execution, so
   `shacl-rs-js` enables `oxsdatatypes/js` for wasm. The module grew from 2.1
-  to 4.7 MB (1.2 MB gzipped); it is 4.9 MB after M5.
+  to 4.7 MB (1.2 MB gzipped); it is 4.9 MB after M5 and 5.1 MB after M6.
 
 Left out on purpose:
 
@@ -277,26 +281,118 @@ Left out on purpose:
   function; the specification says they are documentation, apart from
   `sh:optional`.
 
-## 6. Next: M6, inference rules and UI ordering
+## 6. Done: M6, inference rules and UI ordering
 
-- **Inference rules** (48 tests: 42 in `inference-rules/`, 6 in
-  `inference-rules/rdfs`). `sh:rule` on shapes and global rules,
-  `sh:TripleRule`, `sh:SPARQLRule`, conditions, `sh:order`, `sh:layer`,
-  `sh:runOnce`, `sh:expectedPredicate`, temporary triples. The engine gets an
-  `infer` entry point that returns the inferred triples; the data graph stays
-  immutable, so inference works on a copy or an overlay. New harness handler
-  for `sht:Infer`: the result is a list of triples written as three-item
-  lists, a results-graph URL, or `sht:Failure`. No README defines the
-  comparison; treat the list as the set of inferred triples and check against
-  the published implementation reports if in doubt. Rules are built from node
-  expressions, which M5 provides: `Run::eval` with a focus node and a scope
-  is the building block, and `sh:SPARQLRule` can reuse `Query` and
-  `Run::query`.
-- **UI ordering** (4 tests, 2 still proposed): a pure function over the shapes
-  graph. See `tests/ui/README.md`. Its specification section on conformance is
-  still marked TODO, so this may change.
+SHACL 1.2 Inference Rules: `sh:rule` and global rules, `sh:TripleRule`,
+`sh:SPARQLRule`, SPARQL rule templates, conditions, `sh:layer`, `sh:order`,
+`sh:runOnce`, `sh:expectedPredicate`, temporary triples, rule sets, and the
+two rule entailment regimes of `sh:entailment`. The entry point is
+`shacl_rs::infer`, which returns the inferred triples as a `Graph`; it is in
+the CLI (`shacl-rs infer`) and in both binding packages. From SHACL 1.2 UI,
+the three orderings the suite tests, in `shacl_rs::ui`.
 
-## 7. Optional: M7, SPARQL-RL
+**Tests.** All 48 tests under `inference-rules/` pass (42 `sht:Infer`, 6
+`sht:Validate`) and the 4 `sht:EvalOrder` tests under `ui/`, which are all
+still marked `sht:proposed`. That makes 609 of 609 for the main manifest.
+`crates/shacl-rs/tests/rules.rs` and `tests/ui.rs` cover what the suite
+leaves open.
+
+How the test types are compared, since no README of the suite defines it for
+`sht:Infer`:
+
+- `sht:Infer`: `mf:result` is a list of three-member lists, the IRI of a file,
+  or `sht:Failure`. The expected triples and the inferred triples (those the
+  data graph does not have) are compared as graphs, by canonicalisation, so a
+  blank node that a rule creates matches a blank node of the result by its
+  place in the graph. `compare::compare_triples` does it; its negative
+  controls are in `tests/compare_controls.rs`. All rules of the shapes graph
+  are executed: no test names a rule set in its action.
+- `sht:EvalOrder`: the expected list is read into the same `ui::Entry`
+  structure the engine returns and compared member by member.
+- A failure of kind `unsupported` is still "unsupported" for the runner, even
+  where the test expects `sht:Failure`. That is why an unknown rule type and
+  an unknown rule processor are a failure of their own kind, `rule`: for
+  these, failing is what the specification asks for, not a gap.
+
+How it is built, for whoever changes it:
+
+- **Where.** `compile/rules.rs` (finding rules, rule types, templates, rule
+  sets), `validate/rules.rs` (selection, the execution loop, rule execution
+  as methods of `Run`), `ir.rs` (`Rule`, `RuleKind`, `RuleSet`), the CONSTRUCT
+  form and `RuleScope` in `sparql.rs`, the named graph in `rdf::query`, and
+  `ui.rs`. Adding a rule type means: a `RuleKind` variant (or reuse
+  `Construct`), a branch in `RuleCompiler::kind`, and an arm in
+  `Run::execute_for`.
+- **What a rule is.** A node is a rule if it is a value of `sh:rule` or
+  `sh:hasRule`, or an instance of `sh:Rule`, `sh:SPARQLRule`, `sh:TripleRule`,
+  a rule template or a subclass of these in the shapes graph. The SHACL
+  vocabulary is not in the shapes graph, so the three built-in classes are
+  named in the code. A subject of `sh:rule` is compiled as a shape; a rule
+  with `sh:condition` is not, although `sh:condition` is also a shape
+  parameter.
+- **Rule types.** For each rule the compiler tries SPARQL rule, then the
+  templates, then triple rule, and keeps the first that compiles; with none,
+  the first problem, or "no rule type". `Rule::kind` is a `Result`, so the
+  problem becomes a failure when the rule is selected for execution, not
+  before. Deactivated rules are dropped before that check.
+- **The graphs.** `Graph` is copy-on-write (`Graph::insert`, `remove`, both
+  crate-private). `Inference` keeps the inference graph and the evaluation
+  graph (base plus inferred); the first insert copies the data graph once.
+  The evaluation graph changes only between groups of rules of the same
+  order, and a `Run` is created per group and dropped before the triples of
+  the group are added, so nothing holds on to the old graph and the caches
+  of a run (targets, conformance) never see a changed graph.
+- **The loop** is the one in the specification: per layer, derived triples,
+  one iteration over the run-once rules, then iterations over the others
+  until one adds nothing; then the derived triples that no rule inferred are
+  deleted, and after the last layer the temporary triples. Evaluation is
+  naive: every iteration runs every rule of the layer over the whole graph.
+- **Derived triples** reuse `Run::path_values` from M5, so "focus node of the
+  property shape" has the same meaning as there (section 5). Since M6 a
+  deactivated property shape derives nothing, in `shnex:pathValues` too.
+- **CONSTRUCT.** `Form::Construct` parses the query; `Query::construct` runs
+  it. The WHERE pattern gets values insertion as in M4, and in addition the
+  whole pattern is joined with the one-row table of pre-bound variables, so
+  a variable that only the template uses has its value. `Limits` in
+  `sparql.rs` says what a query is checked against: for a construct query
+  `$PATH` is an ordinary variable, and with nothing pre-bound `MINUS` is
+  allowed.
+- **`urn:graph:base` and `NOW()`** come from `RuleScope`, which the
+  `Inference` creates once and every `Run` hands to its `Engine`. The base
+  graph is the only named graph of `rdf::query::QueryDataset`. `spareval`
+  reads the clock for every query and offers no way to set it, so the value
+  is read once with a query and every `NOW()` of a rule's query is replaced
+  by that literal when the query is rewritten for execution.
+- **Rule sets.** No rule set given means the default rule set: all rules,
+  and the `sh:ruleProcessor` of any rule set of the graph is a failure
+  (`ruleProcessor-unknown-at-ruleset` needs at least the sets that hold the
+  rules). With rule sets given, they are followed through
+  `sh:includesRuleSet`, and their processors count.
+- **Entailment.** `validate` and `validate_node` call
+  `validate::rules::entailment`; with `sh:entailment` values they run the
+  rules and validate the evaluation graph. `sh:RulesEntailment` among the
+  values means all rules. A value that is neither that nor a rule set is
+  `Unsupported`.
+- **UI ordering** reads the shapes graph directly, not the compiled model:
+  it needs `sh:order`, `sh:group` and the `shui:` properties, which
+  validation does not look at.
+
+Left out on purpose:
+
+- `sh:sourceRule` (optional): recording which rule produced a triple. It
+  needs the rule kept per inferred triple, and reifier triples that rules
+  must not see.
+- Rule processors: any `sh:ruleProcessor` is a failure, as the
+  specification requires of an engine that does not know the processor.
+- Incremental (semi-naive) evaluation; see section 9.
+- Rule problems in `Shapes::diagnostics`, which lists shapes only.
+- From SHACL UI, everything but the three orderings. Ties are broken by
+  identifier instead of label, and `shui:hidden` is not applied.
+
+## 7. Next, and optional: M7, SPARQL-RL
+
+With M6 done this is the next milestone in order, and the owner has not yet
+said whether to do it. Ask before starting. If the answer is no, M8 is next.
 
 About 370 tests under `tests/sparql-rl/`, with their own root manifest
 (`manifest-sparql-rl.ttl`, not included from the main one). It is a
@@ -374,8 +470,13 @@ Not tied to a milestone. Roughly by value.
 | LICENSE files | Blocked on the copyright holder decision (section 2). `wasm-pack` and `maturin` both warn about their absence. |
 | Continuous integration | None yet. Needs: native tests, clippy, fmt, `scripts/test-js.sh`, `scripts/test-python.sh`, with the submodule checked out. |
 | Publishing | crates.io name `shacl-rs` was free on 2026-12-01; `shacl` is taken. The npm package is named `shacl-rs-js` by `wasm-pack` (from the crate name) and would need renaming. PyPI name not checked. Wheels are abi3 (CPython 3.9+), built only for this machine so far. |
-| Smaller WebAssembly module | `wasm-opt` is switched off in `crates/shacl-rs-js/Cargo.toml` because `wasm-pack` could not download it here. The module is 4.9 MB (1.2 MB gzipped) without it; about 2.7 MB of that is SPARQL. Building the engine with `default-features = false` would give a Core-only module of 2.1 MB, if someone needs that. |
-| EARL report to the W3C | `cargo run -p shacl-rs-testsuite -- --earl <file>` writes it in the form the reports page reads. Submitting is a pull request to `w3c/data-shapes`; the owner's call. |
+| Smaller WebAssembly module | `wasm-opt` is switched off in `crates/shacl-rs-js/Cargo.toml` because `wasm-pack` could not download it here. The module is 5.1 MB (1.3 MB gzipped) without it; about 2.7 MB of that is SPARQL. Building the engine with `default-features = false` would give a Core-only module of 2.1 MB, if someone needs that. |
+| EARL report to the W3C | `cargo run -p shacl-rs-testsuite -- --earl <file>` writes it in the form the reports page reads. Submitting is a pull request to `w3c/data-shapes`; the owner's call. With 609 of 609 it is worth asking again. |
+| Faster rule execution | Evaluation is naive (section 6): about 4 s for the six RDFS rules of the suite on 90k triples, which infer 345k. Semi-naive evaluation needs the triples of the last iteration as a graph of their own that queries can join against; for triple rules and shape rules, re-executing only for focus nodes whose neighbourhood changed is the simpler win. Measure first. |
+| The limits of rule execution | `Options::max_rule_iterations` is 1000 and `max_inferred_triples` one million by default, chosen without data. A chain of 1000 steps that a rule follows one step per iteration hits the first; a large closure hits the second. Raise the defaults if real use shows they are in the way. |
+| `sh:sourceRule` | Optional in the specification; see section 6. |
+| Rules in `Shapes::diagnostics` | A rule that cannot be executed is only reported when it is selected for execution. Listing rules needs `Diagnostic` to say whether it is about a shape or a rule, in the two bindings too. |
+| More of SHACL UI | Only the orderings exist. Label resolution would give the tie-breaking the specification suggests; `shui:hidden` needs a data graph and a focus node. Its conformance section is still marked TODO upstream. |
 | `owl:imports` | Not followed. The engine does no I/O, so this needs a caller-supplied resolver, used by the CLI first. The spec also describes `owl:versionIRI`-aware imports. |
 | More input formats | Only Turtle and N-Triples. `oxrdfio` adds RDF/XML, JSON-LD, TriG and N-Quads; named graphs would need a decision on which graph is the data graph. |
 | Memory use | About 450 MB for 350k triples (1.3 s), because `oxrdf::Dataset` keeps six indexes. A leaner store behind the `Graph` facade is possible; measure before doing it. |
@@ -391,15 +492,22 @@ Not tied to a milestone. Roughly by value.
 
 ## 10. Known limitations of the current build
 
-- Core, SHACL-SPARQL and node expressions; inference rules, custom targets
-  (`sh:target`) and the rest are a failure of kind `unsupported`.
+- Core, SHACL-SPARQL, node expressions and inference rules. Custom targets
+  (`sh:target`) and entailment regimes other than the rules of the shapes
+  graph are a failure of kind `unsupported`.
+- Rules: no rule processors, no `sh:sourceRule`, naive evaluation, and two
+  limits that end the execution with a failure (section 9).
+- Without `sh:entailment` in the shapes graph, validation does not execute
+  rules; call `infer` and validate the union if that is what is wanted.
 - Dynamic SHACL is not implemented (it is M8): a blank node as the value of
   a Core parameter such as `sh:minInclusive` is ill-formed, not an
   expression.
 - A build without the `sparql` feature reports the `sparql:` functions,
-  `shnex:min`, `shnex:max`, `shnex:sum` and `shnex:orderBy` as unsupported.
-- Queries see one graph, the data graph, as the default graph. There are no
-  named graphs and the shapes graph cannot be queried.
+  `shnex:min`, `shnex:max`, `shnex:sum`, `shnex:orderBy`, SPARQL rules and
+  rule templates as unsupported.
+- Queries see one graph, the data graph, as the default graph. The shapes
+  graph cannot be queried, and the only named graph is `urn:graph:base` in
+  the queries of rules.
 - A SPARQL function declared in the shapes graph is not called with an
   argument that is a blank node, and the IRI `urn:x-shacl-rs:unbound` as an
   argument means "no value".

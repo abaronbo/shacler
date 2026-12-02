@@ -7,7 +7,7 @@
 use pyo3::exceptions::{PyException, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use shacl_rs::rdf::named;
-use shacl_rs::report::{string_to_json, term_to_json};
+use shacl_rs::report::{string_to_json, term_to_json, triples_to_json};
 use shacl_rs::vocab::sh;
 use shacl_rs::{Graph, NamedNode, Options, ValidationReport, io};
 
@@ -15,9 +15,10 @@ pyo3::create_exception!(
     shacl_rs,
     ShaclFailure,
     PyException,
-    "Validation could not be carried out, so there is no report.\n\n\
+    "Validation or the execution of rules could not be carried out, so there\n\
+     is no result.\n\n\
      The `kind` attribute is one of 'illFormedShapesGraph', 'unsupportedRecursion',\n\
-     'resourceLimit', 'nodeExpression', 'sparql' or 'unsupported'."
+     'resourceLimit', 'nodeExpression', 'sparql', 'rule' or 'unsupported'."
 );
 pyo3::create_exception!(
     shacl_rs,
@@ -55,6 +56,41 @@ fn parse(
     })
 }
 
+/// The limits of a run, which validation and the execution of rules share.
+#[derive(Clone, Copy)]
+struct Limits {
+    max_depth: usize,
+    max_rule_iterations: usize,
+    max_inferred_triples: usize,
+}
+
+impl Limits {
+    fn check(self) -> PyResult<Self> {
+        for (name, value) in [
+            ("max_depth", self.max_depth),
+            ("max_rule_iterations", self.max_rule_iterations),
+            ("max_inferred_triples", self.max_inferred_triples),
+        ] {
+            if value == 0 {
+                return Err(PyValueError::new_err(format!("{name} must be at least 1")));
+            }
+        }
+        Ok(self)
+    }
+}
+
+/// The settings of the execution of rules.
+fn engine_options(subclass_of_in_shapes_graph: bool, limits: Limits) -> PyResult<Options> {
+    let limits = limits.check()?;
+    Ok(Options {
+        subclass_of_in_shapes_graph,
+        max_depth: limits.max_depth,
+        max_rule_iterations: limits.max_rule_iterations,
+        max_inferred_triples: limits.max_inferred_triples,
+        ..Options::default()
+    })
+}
+
 /// The settings of a run, from the keyword arguments shared by the two
 /// `validate` entry points.
 fn options(
@@ -63,7 +99,7 @@ fn options(
     subclass_of_in_shapes_graph: bool,
     details: bool,
     default_messages: bool,
-    max_depth: usize,
+    limits: Limits,
 ) -> PyResult<Options> {
     let defaults = Options::default();
     let mut disallows: Option<Vec<NamedNode>> = None;
@@ -95,16 +131,58 @@ fn options(
             PyValueError::new_err(format!("conformance_disallows: invalid IRI: {e}"))
         })?);
     }
-    if max_depth == 0 {
-        return Err(PyValueError::new_err("max_depth must be at least 1"));
-    }
     Ok(Options {
         conformance_disallows: disallows,
-        subclass_of_in_shapes_graph,
-        max_depth,
         default_messages,
         detail_depth: if details { defaults.detail_depth } else { 0 },
+        ..engine_options(subclass_of_in_shapes_graph, limits)?
     })
+}
+
+/// Executes the rules and returns the inferred triples as a dict with
+/// `triples` and `turtle`.
+fn run_infer<'py>(
+    py: Python<'py>,
+    shapes: &shacl_rs::Shapes,
+    data: &Graph,
+    options: &Options,
+    rule_sets: Option<Vec<String>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let rule_sets: Result<Vec<NamedNode>, _> = rule_sets
+        .unwrap_or_default()
+        .into_iter()
+        .map(NamedNode::new)
+        .collect();
+    let rule_sets =
+        rule_sets.map_err(|e| PyValueError::new_err(format!("rule_sets: invalid IRI: {e}")))?;
+    let inferred = py
+        .detach(|| shacl_rs::infer(data, shapes, options, &rule_sets))
+        .map_err(|f| failure(py, &f))?;
+    let result = loads(
+        py,
+        &format!("{{\"triples\":{}}}", triples_to_json(&inferred)),
+    )?;
+    result.set_item("turtle", io::to_turtle(&inferred, &[]))?;
+    Ok(result)
+}
+
+/// A compiled shapes graph from text or from a `Shapes` object.
+fn compiled(
+    py: Python<'_>,
+    shapes: &Bound<'_, PyAny>,
+    format: &str,
+    base_iri: Option<&str>,
+) -> PyResult<shacl_rs::Shapes> {
+    if let Ok(compiled) = shapes.cast::<Shapes>() {
+        Ok(compiled.get().inner.clone())
+    } else if let Ok(text) = shapes.extract::<String>() {
+        let graph = parse(py, "shapes", &text, format, base_iri)?;
+        Ok(py.detach(|| shacl_rs::Shapes::compile(&graph)))
+    } else {
+        Err(PyTypeError::new_err(
+            "shapes must be a str or a shacl_rs.Shapes",
+        ))
+    }
 }
 
 fn run(
@@ -173,7 +251,7 @@ impl Shapes {
     #[pyo3(signature = (data, *, data_format = "turtle", data_base_iri = None,
         allow_severity = None, conformance_disallows = None,
         subclass_of_in_shapes_graph = false, details = true, default_messages = true,
-        max_depth = 256))]
+        max_depth = 256, max_rule_iterations = 1000, max_inferred_triples = 1_000_000))]
     #[allow(clippy::too_many_arguments)]
     fn validate(
         &self,
@@ -187,6 +265,8 @@ impl Shapes {
         details: bool,
         default_messages: bool,
         max_depth: usize,
+        max_rule_iterations: usize,
+        max_inferred_triples: usize,
     ) -> PyResult<Report> {
         let options = options(
             allow_severity,
@@ -194,10 +274,46 @@ impl Shapes {
             subclass_of_in_shapes_graph,
             details,
             default_messages,
-            max_depth,
+            Limits {
+                max_depth,
+                max_rule_iterations,
+                max_inferred_triples,
+            },
         )?;
         let data = parse(py, "data", data, data_format, data_base_iri)?;
         run(py, &self.inner, &data, &options)
+    }
+
+    /// Executes the inference rules of the shapes graph on a data graph
+    /// given as text, and returns the inferred triples: a dict with
+    /// `triples` (dicts with `subject`, `predicate` and `object`) and
+    /// `turtle`.
+    #[pyo3(signature = (data, *, data_format = "turtle", data_base_iri = None,
+        rule_sets = None, subclass_of_in_shapes_graph = false,
+        max_depth = 256, max_rule_iterations = 1000, max_inferred_triples = 1_000_000))]
+    #[allow(clippy::too_many_arguments)]
+    fn infer<'py>(
+        &self,
+        py: Python<'py>,
+        data: &str,
+        data_format: &str,
+        data_base_iri: Option<&str>,
+        rule_sets: Option<Vec<String>>,
+        subclass_of_in_shapes_graph: bool,
+        max_depth: usize,
+        max_rule_iterations: usize,
+        max_inferred_triples: usize,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let options = engine_options(
+            subclass_of_in_shapes_graph,
+            Limits {
+                max_depth,
+                max_rule_iterations,
+                max_inferred_triples,
+            },
+        )?;
+        let data = parse(py, "data", data, data_format, data_base_iri)?;
+        run_infer(py, &self.inner, &data, &options, rule_sets)
     }
 }
 
@@ -266,7 +382,7 @@ impl Report {
     shapes_format = "turtle", shapes_base_iri = None,
     allow_severity = None, conformance_disallows = None,
     subclass_of_in_shapes_graph = false, details = true, default_messages = true,
-    max_depth = 256))]
+    max_depth = 256, max_rule_iterations = 1000, max_inferred_triples = 1_000_000))]
 #[allow(clippy::too_many_arguments)]
 fn validate(
     py: Python<'_>,
@@ -282,6 +398,8 @@ fn validate(
     details: bool,
     default_messages: bool,
     max_depth: usize,
+    max_rule_iterations: usize,
+    max_inferred_triples: usize,
 ) -> PyResult<Report> {
     let options = options(
         allow_severity,
@@ -289,20 +407,52 @@ fn validate(
         subclass_of_in_shapes_graph,
         details,
         default_messages,
-        max_depth,
+        Limits {
+            max_depth,
+            max_rule_iterations,
+            max_inferred_triples,
+        },
     )?;
-    let compiled = if let Ok(compiled) = shapes.cast::<Shapes>() {
-        compiled.get().inner.clone()
-    } else if let Ok(text) = shapes.extract::<String>() {
-        let graph = parse(py, "shapes", &text, shapes_format, shapes_base_iri)?;
-        py.detach(|| shacl_rs::Shapes::compile(&graph))
-    } else {
-        return Err(PyTypeError::new_err(
-            "shapes must be a str or a shacl_rs.Shapes",
-        ));
-    };
+    let compiled = compiled(py, shapes, shapes_format, shapes_base_iri)?;
     let data = parse(py, "data", data, data_format, data_base_iri)?;
     run(py, &compiled, &data, &options)
+}
+
+/// Executes the inference rules of a shapes graph on a data graph and
+/// returns the inferred triples: a dict with `triples` and `turtle`.
+///
+/// `data` is text. `shapes` is text or a compiled `Shapes` object.
+#[pyfunction]
+#[pyo3(signature = (data, shapes, *, data_format = "turtle", data_base_iri = None,
+    shapes_format = "turtle", shapes_base_iri = None, rule_sets = None,
+    subclass_of_in_shapes_graph = false,
+    max_depth = 256, max_rule_iterations = 1000, max_inferred_triples = 1_000_000))]
+#[allow(clippy::too_many_arguments)]
+fn infer<'py>(
+    py: Python<'py>,
+    data: &str,
+    shapes: &Bound<'_, PyAny>,
+    data_format: &str,
+    data_base_iri: Option<&str>,
+    shapes_format: &str,
+    shapes_base_iri: Option<&str>,
+    rule_sets: Option<Vec<String>>,
+    subclass_of_in_shapes_graph: bool,
+    max_depth: usize,
+    max_rule_iterations: usize,
+    max_inferred_triples: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    let options = engine_options(
+        subclass_of_in_shapes_graph,
+        Limits {
+            max_depth,
+            max_rule_iterations,
+            max_inferred_triples,
+        },
+    )?;
+    let compiled = compiled(py, shapes, shapes_format, shapes_base_iri)?;
+    let data = parse(py, "data", data, data_format, data_base_iri)?;
+    run_infer(py, &compiled, &data, &options, rule_sets)
 }
 
 #[pymodule(name = "shacl_rs")]
@@ -310,6 +460,7 @@ fn shacl_rs_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Shapes>()?;
     m.add_class::<Report>()?;
     m.add_function(wrap_pyfunction!(validate, m)?)?;
+    m.add_function(wrap_pyfunction!(infer, m)?)?;
     m.add("ShaclFailure", m.py().get_type::<ShaclFailure>())?;
     m.add("ParseError", m.py().get_type::<ParseError>())?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;

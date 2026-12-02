@@ -5,7 +5,7 @@ use shacl_rs::rdf::{Graph, Term, named};
 use shacl_rs::vocab::{rdf, sh};
 use shacl_rs_testsuite::compare::{compare, messages, normalize};
 
-const PREFIXES: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://ex/> .\n";
+const PREFIXES: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://ex/> .\n@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n";
 
 fn report(body: &str) -> (Graph, Term) {
     let graph = shacl_rs::io::parse_turtle(&format!("{PREFIXES}{body}"), None).unwrap();
@@ -202,4 +202,82 @@ fn output_nodes_are_compared_as_terms_in_order() {
     assert!(same("'00'^^xsd:decimal", "0.0", true));
     assert!(!same("4.0", "4.1", false));
     assert!(!same_nodes(&nodes("4.0"), &nodes("4.00"), false, true));
+}
+
+#[test]
+fn inferred_triples_are_compared_as_graphs() {
+    use shacl_rs_testsuite::compare::{compare_triples, triple_of};
+    let triples = |turtle: &str| -> Vec<shacl_rs::Triple> {
+        shacl_rs::io::parse_turtle(&format!("{PREFIXES}{turtle}"), None)
+            .unwrap()
+            .triples()
+            .collect()
+    };
+    let same = |expected: &str, actual: &str| {
+        compare_triples(&triples(expected), &triples(actual)).is_ok()
+    };
+    let chain = "ex:a ex:head _:h . _:h ex:value 0 ; ex:next _:n . _:n ex:value 1 .";
+    assert!(same(chain, chain));
+    // Blank nodes match by their place in the graph, not by their names.
+    assert!(same(
+        chain,
+        "ex:a ex:head _:x . _:x ex:value 0 ; ex:next _:y . _:y ex:value 1 ."
+    ));
+    assert!(same(
+        "_:r rdf:reifies <<( ex:a ex:p ex:b )>> ; ex:source ex:Rules .",
+        "_:other ex:source ex:Rules ; rdf:reifies <<( ex:a ex:p ex:b )>> ."
+    ));
+    assert!(same("", ""));
+    for (name, actual) in [
+        ("nothing inferred", ""),
+        (
+            "a triple missing",
+            "ex:a ex:head _:h . _:h ex:value 0 ; ex:next _:n .",
+        ),
+        (
+            "a triple too many",
+            "ex:a ex:head _:h . _:h ex:value 0 ; ex:next _:n . _:n ex:value 1 . ex:a ex:p 1 .",
+        ),
+        (
+            "another value",
+            "ex:a ex:head _:h . _:h ex:value 0 ; ex:next _:n . _:n ex:value 2 .",
+        ),
+        (
+            "two chains instead of one",
+            "ex:a ex:head _:h , _:g . _:h ex:value 0 ; ex:next _:n . _:n ex:value 1 .",
+        ),
+        (
+            "the blank nodes joined",
+            "ex:a ex:head _:h . _:h ex:value 0 ; ex:next _:h . _:h ex:value 1 .",
+        ),
+        (
+            "an IRI where a blank node is expected",
+            "ex:a ex:head ex:h . ex:h ex:value 0 ; ex:next _:n . _:n ex:value 1 .",
+        ),
+    ] {
+        assert!(!same(chain, actual), "{name} should be rejected");
+    }
+    assert!(!same("", "ex:a ex:p 1 ."), "an unexpected triple");
+    assert!(
+        !same("ex:a ex:p 1 .", "ex:a ex:p 1.0 ."),
+        "terms, not values"
+    );
+    assert!(!same(
+        "_:r rdf:reifies <<( ex:a ex:p ex:b )>> .",
+        "_:r rdf:reifies <<( ex:a ex:p ex:c )>> ."
+    ));
+    let message =
+        compare_triples(&triples("ex:a ex:p 1 ."), &triples("ex:a ex:p 2 .")).unwrap_err();
+    assert!(
+        message.contains("missing") && message.contains("unexpected"),
+        "{message}"
+    );
+
+    // The members of a result list: only what can be a triple.
+    let a: Term = named("http://ex/a").into();
+    let literal = Term::Literal(shacl_rs::Literal::new_simple_literal("x"));
+    assert!(triple_of(&[a.clone(), a.clone(), literal.clone()]).is_some());
+    assert!(triple_of(&[literal.clone(), a.clone(), a.clone()]).is_none());
+    assert!(triple_of(&[a.clone(), literal, a.clone()]).is_none());
+    assert!(triple_of(&[a.clone(), a]).is_none());
 }

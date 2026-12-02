@@ -20,6 +20,19 @@ ex:Address a sh:NodeShape ; sh:property [ sh:path ex:city ; sh:minCount 1 ; sh:s
 GOOD = PREFIXES + 'ex:a a ex:Person ; ex:name "A" ; ex:address [ ex:city "X" ] .'
 BAD = PREFIXES + 'ex:b a ex:Person ; ex:address ex:home . ex:home ex:street "S" .'
 SH = "http://www.w3.org/ns/shacl#"
+RULES = PREFIXES + """
+@prefix shnex: <http://www.w3.org/ns/shacl-node-expr#> .
+ex: a sh:ShapesGraph ; sh:declare [ sh:prefix "ex" ; sh:namespace "http://ex/" ] .
+ex:PersonRules a sh:NodeShape ; sh:targetClass ex:Person ; sh:rule ex:Count, ex:Named .
+ex:Count a sh:TripleRule ; sh:predicate ex:addresses ;
+  sh:object [ shnex:count [ shnex:pathValues ex:address ] ] .
+ex:Named a sh:SPARQLRule ;
+  sh:construct "CONSTRUCT { $this ex:label ?name . [] ex:names $this } WHERE { $this ex:name ?name }" ;
+  sh:runOnce true .
+ex:Counting a sh:RuleSet ; sh:hasRule ex:Count .
+ex:Check a sh:NodeShape ; sh:targetClass ex:Person ;
+  sh:property [ sh:path ex:addresses ; sh:minCount 1 ] .
+"""
 
 
 def canonical(report):
@@ -117,9 +130,9 @@ class Api(unittest.TestCase):
             shapes.validate(GOOD)
         self.assertEqual(caught.exception.kind, "illFormedShapesGraph")
 
-        rule = PREFIXES + "ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:rule [ a sh:TripleRule ] ."
+        target = PREFIXES + "ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:target [ a ex:Target ] ."
         with self.assertRaises(shacl_rs.ShaclFailure) as caught:
-            shacl_rs.validate(GOOD, rule)
+            shacl_rs.validate(GOOD, target)
         self.assertEqual(caught.exception.kind, "unsupported")
 
         failing = PREFIXES + 'ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:sparql [ sh:select "SELECT $this (true AS ?failure) WHERE {}" ] .'
@@ -151,6 +164,73 @@ ex:CityRule sh:message "No city on {$this}" ;
             self.assertTrue(result["messages"][0]["value"].startswith("No city on "))
         self.assertEqual(sorted(r["focusNode"]["type"] for r in report.results), ["bnode", "iri"])
         self.assertIn("sh:sourceConstraint <http://ex/CityRule>", report.to_turtle())
+
+    def test_infer(self):
+        inferred = shacl_rs.infer(GOOD, RULES)
+        integer = "http://www.w3.org/2001/XMLSchema#integer"
+        count = {
+            "subject": {"type": "iri", "value": "http://ex/a"},
+            "predicate": {"type": "iri", "value": "http://ex/addresses"},
+            "object": {"type": "literal", "value": "1", "datatype": integer},
+        }
+        self.assertEqual(len(inferred["triples"]), 3)
+        self.assertIn(count, inferred["triples"])
+        self.assertEqual(len([t for t in inferred["triples"] if t["subject"]["type"] == "bnode"]), 1)
+        self.assertIn("<http://ex/a> <http://ex/addresses> 1 ", inferred["turtle"])
+
+        # One rule set, with compiled shapes, on N-Triples.
+        shapes = shacl_rs.Shapes(RULES)
+        only = shapes.infer(GOOD, rule_sets=["http://ex/Counting"])
+        self.assertEqual(only["triples"], [count])
+        self.assertEqual(shacl_rs.infer(GOOD, shapes, rule_sets=["http://ex/Counting"])["triples"], [count])
+        ntriples = "<http://ex/b> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://ex/Person> ."
+        zero = shapes.infer(ntriples, data_format="ntriples")["triples"]
+        self.assertEqual(len(zero), 1)
+        self.assertEqual(zero[0]["object"]["value"], "0")
+
+    def test_entailment(self):
+        # Without entailment, ex:addresses is not there to be checked.
+        self.assertFalse(shacl_rs.validate(GOOD, RULES).conforms)
+        self.assertTrue(shacl_rs.validate(GOOD, RULES + " ex: sh:entailment ex:Counting .").conforms)
+        self.assertTrue(shacl_rs.validate(BAD, RULES + " ex: sh:entailment sh:RulesEntailment .").conforms)
+
+    def test_rule_failures(self):
+        unknown = PREFIXES + "ex:S a sh:NodeShape ; sh:targetClass ex:Person ; sh:rule [ a ex:ScriptRule ] ."
+        with self.assertRaises(shacl_rs.ShaclFailure) as caught:
+            shacl_rs.infer(GOOD, unknown)
+        self.assertEqual(caught.exception.kind, "rule")
+        with self.assertRaises(shacl_rs.ShaclFailure) as caught:
+            shacl_rs.validate(GOOD, unknown + " ex: sh:entailment sh:RulesEntailment .")
+        self.assertEqual(caught.exception.kind, "rule")
+
+        endless = PREFIXES + """ex:R a sh:SPARQLRule ;
+            sh:construct "CONSTRUCT { [] <http://ex/about> ?s } WHERE { ?s a <http://ex/Person> }" ."""
+        for call in (
+            lambda: shacl_rs.infer(GOOD, endless, max_rule_iterations=3),
+            lambda: shacl_rs.infer(GOOD, endless, max_inferred_triples=5),
+            lambda: shacl_rs.validate(
+                GOOD, endless + " ex: sh:entailment sh:RulesEntailment .", max_rule_iterations=3
+            ),
+        ):
+            with self.assertRaises(shacl_rs.ShaclFailure) as caught:
+                call()
+            self.assertEqual(caught.exception.kind, "resourceLimit")
+        with self.assertRaises(shacl_rs.ShaclFailure) as caught:
+            shacl_rs.infer(GOOD, RULES, rule_sets=["http://ex/Check"])
+        self.assertEqual(caught.exception.kind, "illFormedShapesGraph")
+
+        with self.assertRaises(shacl_rs.ParseError) as caught:
+            shacl_rs.infer("not turtle", RULES)
+        self.assertEqual(caught.exception.source, "data")
+        with self.assertRaises(shacl_rs.ParseError) as caught:
+            shacl_rs.infer(GOOD, "not turtle")
+        self.assertEqual(caught.exception.source, "shapes")
+        with self.assertRaises(ValueError):
+            shacl_rs.infer(GOOD, RULES, rule_sets=["not an iri"])
+        with self.assertRaises(ValueError):
+            shacl_rs.infer(GOOD, RULES, max_rule_iterations=0)
+        with self.assertRaises(TypeError):
+            shacl_rs.infer(GOOD, 42)
 
     def test_threads(self):
         # Validation releases the GIL and shares compiled shapes between threads.

@@ -34,6 +34,17 @@ pub mod sht {
     pub const DATA_GRAPH: &str = "http://www.w3.org/ns/shacl-test#dataGraph";
     pub const SHAPES_GRAPH: &str = "http://www.w3.org/ns/shacl-test#shapesGraph";
     pub const PROPOSED: &str = "http://www.w3.org/ns/shacl-test#proposed";
+    pub const INFER: &str = "http://www.w3.org/ns/shacl-test#Infer";
+    pub const EVAL_ORDER: &str = "http://www.w3.org/ns/shacl-test#EvalOrder";
+    pub const ORDERING_CONTEXT: &str = "http://www.w3.org/ns/shacl-test#orderingContext";
+    pub const PRESENTATION_ORDER: &str = "http://www.w3.org/ns/shacl-test#PresentationOrder";
+    pub const ROLE_PRECEDENCE: &str = "http://www.w3.org/ns/shacl-test#RolePrecedence";
+    pub const TABLE_COLUMN_ORDER: &str = "http://www.w3.org/ns/shacl-test#TableColumnOrder";
+    pub const NODE_SHAPE: &str = "http://www.w3.org/ns/shacl-test#nodeShape";
+    pub const PROPERTY_SHAPE: &str = "http://www.w3.org/ns/shacl-test#propertyShape";
+    pub const PROPERTY_ROLE: &str = "http://www.w3.org/ns/shacl-test#propertyRole";
+    pub const GROUP: &str = "http://www.w3.org/ns/shacl-test#group";
+    pub const MEMBERS: &str = "http://www.w3.org/ns/shacl-test#members";
 }
 
 /// One entry of a manifest.

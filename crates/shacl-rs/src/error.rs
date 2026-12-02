@@ -18,6 +18,10 @@ pub enum FailureKind {
     /// A SPARQL query could not be evaluated, or one of its solutions binds
     /// `?failure` to true.
     Sparql,
+    /// A rule cannot be executed: none of its rule types is one this engine
+    /// knows, it asks for a rule processor this engine does not have, or it
+    /// lacks a value for a parameter of its rule template.
+    Rule,
     /// The shapes graph uses a feature this engine does not implement yet.
     Unsupported,
 }
@@ -25,7 +29,7 @@ pub enum FailureKind {
 impl FailureKind {
     /// A stable identifier for the kind, for bindings and machine-readable
     /// output: `illFormedShapesGraph`, `unsupportedRecursion`,
-    /// `resourceLimit`, `nodeExpression`, `sparql` or `unsupported`.
+    /// `resourceLimit`, `nodeExpression`, `sparql`, `rule` or `unsupported`.
     pub fn code(self) -> &'static str {
         match self {
             Self::IllFormedShapesGraph => "illFormedShapesGraph",
@@ -33,6 +37,7 @@ impl FailureKind {
             Self::ResourceLimit => "resourceLimit",
             Self::NodeExpression => "nodeExpression",
             Self::Sparql => "sparql",
+            Self::Rule => "rule",
             Self::Unsupported => "unsupported",
         }
     }
@@ -46,6 +51,7 @@ impl fmt::Display for FailureKind {
             Self::ResourceLimit => "resource limit reached",
             Self::NodeExpression => "node expression failure",
             Self::Sparql => "SPARQL failure",
+            Self::Rule => "rule failure",
             Self::Unsupported => "unsupported feature",
         })
     }
@@ -103,6 +109,20 @@ impl Failure {
         self.details.focus_node.as_ref()
     }
 
+    /// Puts what was being processed in front of the message.
+    pub(crate) fn within(mut self, place: impl fmt::Display) -> Self {
+        self.details.message = format!("{place}: {}", self.details.message);
+        self
+    }
+
+    /// Records the focus node of a failure that has no location yet.
+    pub(crate) fn at_focus(mut self, focus: &Term) -> Self {
+        if self.details.shape.is_none() && self.details.focus_node.is_none() {
+            self.details.focus_node = Some(focus.clone());
+        }
+        self
+    }
+
     /// Records where the failure happened, keeping the innermost location.
     pub(crate) fn located(mut self, shape: &Term, focus: Option<&Term>) -> Self {
         if self.details.shape.is_none() {
@@ -116,14 +136,12 @@ impl Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.details.kind, self.details.message)?;
-        if let Some(shape) = &self.details.shape {
-            write!(f, " (shape {shape}")?;
-            if let Some(focus) = &self.details.focus_node {
-                write!(f, ", focus node {focus}")?;
-            }
-            f.write_str(")")?;
+        match (&self.details.shape, &self.details.focus_node) {
+            (Some(shape), Some(focus)) => write!(f, " (shape {shape}, focus node {focus})"),
+            (Some(shape), None) => write!(f, " (shape {shape})"),
+            (None, Some(focus)) => write!(f, " (focus node {focus})"),
+            (None, None) => Ok(()),
         }
-        Ok(())
     }
 }
 

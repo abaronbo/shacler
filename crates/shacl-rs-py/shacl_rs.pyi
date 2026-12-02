@@ -8,11 +8,12 @@ Severity = Literal["violation", "warning", "info"]
 __version__: str
 
 class ShaclFailure(Exception):
-    """Validation could not be carried out, so there is no report."""
+    """Validation or the execution of rules could not be carried out, so
+    there is no result."""
 
     kind: str
     """'illFormedShapesGraph', 'unsupportedRecursion', 'resourceLimit',
-    'nodeExpression', 'sparql' or 'unsupported'."""
+    'nodeExpression', 'sparql', 'rule' or 'unsupported'."""
 
 class ParseError(ValueError):
     """The data or shapes text is not valid."""
@@ -58,7 +59,22 @@ class Shapes:
         details: bool = True,
         default_messages: bool = True,
         max_depth: int = 256,
+        max_rule_iterations: int = 1000,
+        max_inferred_triples: int = 1_000_000,
     ) -> Report: ...
+    def infer(
+        self,
+        data: str,
+        *,
+        data_format: Format = "turtle",
+        data_base_iri: Optional[str] = None,
+        rule_sets: Optional[Sequence[str]] = None,
+        subclass_of_in_shapes_graph: bool = False,
+        max_depth: int = 256,
+        max_rule_iterations: int = 1000,
+        max_inferred_triples: int = 1_000_000,
+    ) -> dict[str, Any]:
+        """Executes the inference rules of the shapes graph. See `infer`."""
 
 def validate(
     data: str,
@@ -74,6 +90,38 @@ def validate(
     details: bool = True,
     default_messages: bool = True,
     max_depth: int = 256,
+    max_rule_iterations: int = 1000,
+    max_inferred_triples: int = 1_000_000,
 ) -> Report:
     """Validates data against shapes. Raises ParseError for invalid input
-    text and ShaclFailure if validation cannot be carried out."""
+    text and ShaclFailure if validation cannot be carried out.
+
+    If the shapes graph asks for it with sh:entailment, its inference rules
+    are executed first, and the data is validated together with what they
+    infer."""
+
+def infer(
+    data: str,
+    shapes: Union[str, Shapes],
+    *,
+    data_format: Format = "turtle",
+    data_base_iri: Optional[str] = None,
+    shapes_format: Format = "turtle",
+    shapes_base_iri: Optional[str] = None,
+    rule_sets: Optional[Sequence[str]] = None,
+    subclass_of_in_shapes_graph: bool = False,
+    max_depth: int = 256,
+    max_rule_iterations: int = 1000,
+    max_inferred_triples: int = 1_000_000,
+) -> dict[str, Any]:
+    """Executes the inference rules of a shapes graph on a data graph and
+    returns the inferred triples: the triples the rules produce that the
+    data graph does not have.
+
+    The result is a dict with `triples`, a list of dicts with `subject`,
+    `predicate` and `object` (terms, as in a report), and `turtle`, the same
+    triples as Turtle. `rule_sets` names the rule sets (sh:RuleSet) to
+    execute; without it, all rules of the shapes graph are executed.
+
+    Raises ParseError for invalid input text and ShaclFailure if the rules
+    cannot be executed."""

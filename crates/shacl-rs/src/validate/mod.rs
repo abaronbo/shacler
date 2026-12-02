@@ -2,6 +2,7 @@
 
 mod components;
 mod expr;
+mod rules;
 mod sparql;
 
 use std::collections::{HashMap, HashSet};
@@ -16,11 +17,12 @@ use crate::message::default_message;
 use crate::path::Path;
 use crate::rdf::{Graph, Literal, NamedNode, Term, TermSet, Triple, named};
 use crate::report::{ValidationReport, ValidationResult};
-use crate::sparql::Engine;
+use crate::sparql::{Engine, RuleScope};
 
 use crate::vocab::{rdf, rdfs, sh};
 use expr::Scope;
 pub(crate) use expr::evaluate;
+pub(crate) use rules::infer;
 
 /// Result type inside a run.
 pub(crate) type Check<T = ()> = Result<T, Failure>;
@@ -109,14 +111,36 @@ pub(crate) struct Run<'a> {
     /// A failure inside a function that a query called. The query only sees
     /// an error; the failure waits here for the run that started the query.
     pending: Arc<Mutex<Option<Failure>>>,
+    /// What queries see besides the data graph while rules are executed.
+    scope: RuleScope,
+}
+
+/// The data graph together with the triples that the rules of the shapes
+/// graph infer from it, if the shapes graph asks for that with
+/// `sh:entailment`.
+fn entailed(
+    data: &Graph,
+    shapes: &Arc<Compiled>,
+    options: &Options,
+) -> Result<Option<Graph>, Failure> {
+    match rules::entailment(shapes)? {
+        Some(rule_sets) => Ok(Some(infer(data, shapes, options, &rule_sets)?.evaluation)),
+        None => Ok(None),
+    }
 }
 
 /// Validates `data` against `shapes`.
+///
+/// If the shapes graph asks for the entailment of its rules with
+/// `sh:entailment`, the rules are executed first and the data graph together
+/// with the inferred triples is what gets validated.
 pub(crate) fn validate(
     data: &Graph,
     shapes: &Arc<Compiled>,
     options: &Options,
 ) -> Result<ValidationReport, Failure> {
+    let entailed = entailed(data, shapes, options)?;
+    let data = entailed.as_ref().unwrap_or(data);
     let mut run = Run::new(data, shapes, options);
     let mut results = Vec::new();
     for id in 0..shapes.shapes.len() {
@@ -146,6 +170,8 @@ pub(crate) fn validate_node(
             format!("{shape} is not a shape in the shapes graph"),
         )
     })?;
+    let entailed = entailed(data, shapes, options)?;
+    let data = entailed.as_ref().unwrap_or(data);
     let mut run = Run::new(data, shapes, options);
     let mut results = Vec::new();
     run.validate_shape(id, focus, &mut Sink::Collect(&mut results))?;
@@ -200,6 +226,7 @@ impl<'a> Run<'a> {
             engine: None,
             function_depth: 0,
             pending: Arc::new(Mutex::new(None)),
+            scope: RuleScope::default(),
         }
     }
 

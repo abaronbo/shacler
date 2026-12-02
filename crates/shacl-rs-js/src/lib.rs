@@ -5,7 +5,7 @@
 
 use js_sys::{Array, Error, JSON, Reflect};
 use shacl_rs::rdf::named;
-use shacl_rs::report::{string_to_json, term_to_json};
+use shacl_rs::report::{string_to_json, term_to_json, triples_to_json};
 use shacl_rs::vocab::sh;
 use shacl_rs::{Graph, NamedNode, Options, io};
 use wasm_bindgen::prelude::*;
@@ -46,6 +46,49 @@ export interface ValidateOptions {
   defaultMessages?: boolean;
   /** How deeply shapes may nest before validation fails. Default: 256. */
   maxDepth?: number;
+  /** How often the rules of a layer may be executed while they still infer triples. Default: 1000. */
+  maxRuleIterations?: number;
+  /** How many triples rules may infer. Default: 1000000. */
+  maxInferredTriples?: number;
+}
+
+export interface InferOptions {
+  /** Syntax of the data text. Default: "turtle". */
+  dataFormat?: Format;
+  /** Base IRI for relative IRIs in the data text. */
+  dataBaseIri?: string;
+  /** IRIs of the rule sets (sh:RuleSet) to execute, with the rule sets they include. Default: all rules of the shapes graph. */
+  ruleSets?: string[];
+  /** Also read rdfs:subClassOf triples from the shapes graph. Default: false. */
+  subclassOfInShapesGraph?: boolean;
+  /** How deeply shapes may nest before the execution fails. Default: 256. */
+  maxDepth?: number;
+  /** How often the rules of a layer may be executed while they still infer triples. Default: 1000. */
+  maxRuleIterations?: number;
+  /** How many triples rules may infer. Default: 1000000. */
+  maxInferredTriples?: number;
+}
+
+/** Options of the one-call `infer` function. */
+export interface InferTextOptions extends InferOptions {
+  /** Syntax of the shapes text. Default: "turtle". */
+  shapesFormat?: Format;
+  /** Base IRI for relative IRIs in the shapes text. */
+  shapesBaseIri?: string;
+}
+
+export interface Triple {
+  subject: Term;
+  predicate: Term;
+  object: Term;
+}
+
+/** What the rules of a shapes graph infer from a data graph. */
+export interface Inferred {
+  /** The inferred triples: those the rules produce that the data graph does not have. */
+  triples: Triple[];
+  /** The same triples as Turtle. */
+  turtle: string;
 }
 
 /** Options of the one-call `validate` function. */
@@ -95,10 +138,10 @@ export interface Diagnostic {
 /**
  * Errors thrown by this module are `Error` objects with:
  * - `name`: "ShaclParseError" (with `source`: "data" | "shapes") for a syntax
- *   error in the input, or "ShaclFailure" when validation could not be
- *   carried out;
+ *   error in the input, or "ShaclFailure" when validation or the execution
+ *   of rules could not be carried out;
  * - `kind`: "parse", "illFormedShapesGraph", "unsupportedRecursion",
- *   "resourceLimit", "nodeExpression", "sparql" or "unsupported".
+ *   "resourceLimit", "nodeExpression", "sparql", "rule" or "unsupported".
  */
 export interface ShaclError extends Error {
   kind: string;
@@ -223,25 +266,72 @@ fn run_options(options: &JsValue) -> Result<Options, JsValue> {
         conformance_disallows =
             Some(iris.map_err(|e| type_error(&format!("conformanceDisallows: invalid IRI: {e}")))?);
     }
-    let max_depth = match option(options, "maxDepth") {
-        None => defaults.max_depth,
-        Some(value) => match value.as_f64() {
-            Some(n) if n >= 1.0 && n.fract() == 0.0 => n as usize,
-            _ => return Err(type_error("maxDepth must be a positive integer")),
-        },
-    };
     Ok(Options {
         conformance_disallows,
-        subclass_of_in_shapes_graph: bool_option(options, "subclassOfInShapesGraph")?
-            .unwrap_or(defaults.subclass_of_in_shapes_graph),
-        max_depth,
         default_messages: bool_option(options, "defaultMessages")?
             .unwrap_or(defaults.default_messages),
         detail_depth: match bool_option(options, "details")? {
             Some(false) => 0,
             _ => defaults.detail_depth,
         },
+        ..engine_options(options)?
     })
+}
+
+/// A count that must be a positive integer.
+fn count_option(options: &JsValue, key: &str, default: usize) -> Result<usize, JsValue> {
+    match option(options, key) {
+        None => Ok(default),
+        Some(value) => match value.as_f64() {
+            Some(n) if n >= 1.0 && n.fract() == 0.0 => Ok(n as usize),
+            _ => Err(type_error(&format!("{key} must be a positive integer"))),
+        },
+    }
+}
+
+/// The settings that validation and the execution of rules share.
+fn engine_options(options: &JsValue) -> Result<Options, JsValue> {
+    let defaults = Options::default();
+    Ok(Options {
+        subclass_of_in_shapes_graph: bool_option(options, "subclassOfInShapesGraph")?
+            .unwrap_or(defaults.subclass_of_in_shapes_graph),
+        max_depth: count_option(options, "maxDepth", defaults.max_depth)?,
+        max_rule_iterations: count_option(
+            options,
+            "maxRuleIterations",
+            defaults.max_rule_iterations,
+        )?,
+        max_inferred_triples: count_option(
+            options,
+            "maxInferredTriples",
+            defaults.max_inferred_triples,
+        )?,
+        ..defaults
+    })
+}
+
+fn run_infer(shapes: &shacl_rs::Shapes, data: &str, options: &JsValue) -> Result<JsValue, JsValue> {
+    let data = parse(
+        "data",
+        data,
+        string_option(options, "dataFormat")?,
+        string_option(options, "dataBaseIri")?,
+    )?;
+    let rule_sets: Result<Vec<NamedNode>, _> = strings_option(options, "ruleSets")?
+        .unwrap_or_default()
+        .into_iter()
+        .map(NamedNode::new)
+        .collect();
+    let rule_sets = rule_sets.map_err(|e| type_error(&format!("ruleSets: invalid IRI: {e}")))?;
+    let inferred = shacl_rs::infer(&data, shapes, &engine_options(options)?, &rule_sets)
+        .map_err(|f| failure(&f))?;
+    let object = JSON::parse(&format!("{{\"triples\":{}}}", triples_to_json(&inferred)))?;
+    Reflect::set(
+        &object,
+        &"turtle".into(),
+        &io::to_turtle(&inferred, &[]).into(),
+    )?;
+    Ok(object)
 }
 
 fn run(shapes: &shacl_rs::Shapes, data: &str, options: &JsValue) -> Result<JsValue, JsValue> {
@@ -321,6 +411,35 @@ impl Shapes {
     ) -> Result<JsValue, JsValue> {
         run(&self.inner, data, &options)
     }
+
+    /// Executes the inference rules of the shapes graph on a data graph and
+    /// returns the inferred triples. Throws a `ShaclParseError` for invalid
+    /// data and a `ShaclFailure` if the rules cannot be executed.
+    #[wasm_bindgen(unchecked_return_type = "Inferred")]
+    pub fn infer(
+        &self,
+        data: &str,
+        #[wasm_bindgen(unchecked_param_type = "InferOptions | null | undefined")] options: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        run_infer(&self.inner, data, &options)
+    }
+}
+
+/// Executes the inference rules of a shapes graph on a data graph, both
+/// given as text, and returns the inferred triples.
+#[wasm_bindgen(unchecked_return_type = "Inferred")]
+pub fn infer(
+    data: &str,
+    shapes: &str,
+    #[wasm_bindgen(unchecked_param_type = "InferTextOptions | null | undefined")] options: JsValue,
+) -> Result<JsValue, JsValue> {
+    let graph = parse(
+        "shapes",
+        shapes,
+        string_option(&options, "shapesFormat")?,
+        string_option(&options, "shapesBaseIri")?,
+    )?;
+    run_infer(&shacl_rs::Shapes::compile(&graph), data, &options)
 }
 
 /// Validates data against shapes, both given as text.

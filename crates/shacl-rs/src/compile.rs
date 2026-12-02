@@ -5,6 +5,7 @@
 //! are recorded on the shape and become a failure when the shape is used.
 
 mod expr;
+mod rules;
 mod sparql;
 
 use std::collections::{HashMap, HashSet};
@@ -99,10 +100,7 @@ const SHAPE_LIST_PARAMETERS: [&str; 3] = [sh::AND, sh::OR, sh::XONE];
 /// Shape properties that belong to parts of SHACL 1.2 that are not
 /// implemented. A shape that uses one is reported as unsupported rather than
 /// validated as if the property were absent.
-const UNSUPPORTED: [(&str, &str); 2] = [
-    (sh::RULE, "inference rules (sh:rule)"),
-    (sh::TARGET, "custom targets (sh:target)"),
-];
+const UNSUPPORTED: [(&str, &str); 1] = [(sh::TARGET, "custom targets (sh:target)")];
 
 /// The roots and everything declared as a subclass of them, transitively.
 fn subclasses(graph: &Graph, roots: &[&str]) -> HashSet<Term> {
@@ -133,14 +131,26 @@ pub(crate) fn compile(graph: &Graph) -> Compiled {
     let property_shape_types = subclasses(graph, &[sh::PROPERTY_SHAPE]);
     let class_types = subclasses(graph, &[rdfs::CLASS, sh::SHAPE_CLASS]);
 
+    // The rules. A rule can have conditions, which does not make it a shape.
+    let rule_nodes = rules::rule_nodes(graph);
+    let is_rule: HashSet<&Term> = rule_nodes.iter().collect();
+
     // Every node that is a shape according to the SHACL definition.
     let mut nodes = TermSet::new();
     for class in node_shape_types.iter().chain(&property_shape_types) {
         nodes.extend(graph.subjects(rdf::TYPE, class));
     }
     for predicate in TARGET_PREDICATES.iter().chain(&PARAMETERS) {
-        nodes.extend(graph.with_predicate(predicate).into_iter().map(|(s, _)| s));
+        nodes.extend(
+            graph
+                .with_predicate(predicate)
+                .into_iter()
+                .map(|(s, _)| s)
+                .filter(|s| *predicate != sh::CONDITION || !is_rule.contains(s)),
+        );
     }
+    // A node that has rules is a shape: its targets are their focus nodes.
+    nodes.extend(graph.with_predicate(sh::RULE).into_iter().map(|(s, _)| s));
     // The parameters of SHACL-SPARQL: sh:sparql, and those of the constraint
     // components declared in the shapes graph itself.
     let (function_index, function_declarations) = expr::declarations(graph);
@@ -202,6 +212,16 @@ pub(crate) fn compile(graph: &Graph) -> Compiled {
     };
     let shapes: Vec<Shape> = nodes.iter().map(|node| context.shape(node)).collect();
     let functions = context.expressions().functions(function_declarations);
+    let (rules, rule_sets) = rules::compile(&context, &rule_nodes);
+    let entailment = sparql::sorted(
+        graph
+            .with_predicate(sh::ENTAILMENT)
+            .into_iter()
+            .map(|(_, regime)| regime)
+            .collect::<TermSet>()
+            .into_iter()
+            .collect(),
+    );
 
     // What path values expressions need to find derived values.
     let mut derived: HashMap<NamedNode, Vec<ShapeId>> = HashMap::new();
@@ -230,6 +250,9 @@ pub(crate) fn compile(graph: &Graph) -> Compiled {
         function_index,
         derived,
         parents,
+        rules,
+        rule_sets,
+        entailment,
     }
 }
 
@@ -274,6 +297,36 @@ impl Context<'_> {
     /// True if the node is both a node shape and a class.
     fn is_class_shape(&self, node: &Term) -> bool {
         self.has_type_in(node, self.node_shape_types) && self.has_type_in(node, self.class_types)
+    }
+
+    /// The shapes that the values of `sh:condition` stand for: each value,
+    /// followed by the class shapes it inherits from if it is one itself.
+    /// A value that is not a shape is reported through `ill`.
+    fn conditions(&self, values: &[Term], ill: &mut dyn FnMut(String)) -> Vec<ShapeId> {
+        let mut conditions = Vec::new();
+        for value in values {
+            let Some(id) = self.by_node.get(value).copied() else {
+                ill(format!("sh:condition must be a shape, got {value}"));
+                continue;
+            };
+            conditions.push(id);
+            if self.is_class_shape(value) {
+                let mut seen = HashSet::from([value.clone()]);
+                let mut queue = self.graph.objects(value, rdfs::SUB_CLASS_OF);
+                while let Some(class) = queue.pop() {
+                    if !seen.insert(class.clone()) {
+                        continue;
+                    }
+                    if self.is_class_shape(&class) {
+                        if let Some(id) = self.by_node.get(&class) {
+                            conditions.push(*id);
+                        }
+                    }
+                    queue.extend(self.graph.objects(&class, rdfs::SUB_CLASS_OF));
+                }
+            }
+        }
+        conditions
     }
 
     fn shape(&self, node: &Term) -> Shape {
@@ -471,7 +524,6 @@ impl Builder<'_> {
 
     fn build(&mut self) -> Shape {
         let context = self.context;
-        let graph = context.graph;
         let node = self.node;
 
         // Path.
@@ -539,27 +591,17 @@ impl Builder<'_> {
             .and_then(|value| self.expression(sh::DEACTIVATED, &value));
 
         // Conditions, including the class shapes a condition inherits from.
-        let mut conditions = Vec::new();
-        for value in self.all(sh::CONDITION) {
-            let Some(id) = self.shape_id(sh::CONDITION, &value) else {
-                continue;
-            };
-            conditions.push(id);
-            if context.is_class_shape(&value) {
-                let mut seen = HashSet::from([value.clone()]);
-                let mut queue = graph.objects(&value, rdfs::SUB_CLASS_OF);
-                while let Some(class) = queue.pop() {
-                    if !seen.insert(class.clone()) {
-                        continue;
-                    }
-                    if context.is_class_shape(&class) {
-                        if let Some(id) = context.by_node.get(&class) {
-                            conditions.push(*id);
-                        }
-                    }
-                    queue.extend(graph.objects(&class, rdfs::SUB_CLASS_OF));
-                }
-            }
+        let mut problems = Vec::new();
+        let conditions = context.conditions(&self.all(sh::CONDITION), &mut |message| {
+            problems.push(message);
+        });
+        for problem in problems {
+            self.ill(problem);
+        }
+
+        // Rules.
+        if self.properties.contains_key(sh::RULE) && !node.is_named_node() {
+            self.ill("a shape that has rules (sh:rule) must be an IRI");
         }
 
         // sh:values and sh:defaultValue.

@@ -1,0 +1,68 @@
+@prefix ex:    <http://example.com/> .
+@prefix sh:    <http://www.w3.org/ns/shacl#> .
+@prefix shnex: <http://www.w3.org/ns/shacl-node-expr#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+
+# Inference rules: triples that are computed from the data.
+#
+#   shacl-rs infer --data examples/family.ttl        # the inferred triples
+#   shacl-rs validate --data examples/family.ttl     # validate with them
+
+# The shapes graph asks for its rules to be executed before validation, so the
+# shapes below see the inferred triples. Queries without sh:prefixes use the
+# prefixes that are declared here.
+ex: a sh:ShapesGraph ;
+    sh:entailment sh:RulesEntailment ;
+    sh:declare [ sh:prefix "ex" ; sh:namespace "http://example.com/" ] .
+
+ex:PersonShape a sh:NodeShape ;
+    sh:targetClass ex:Person ;
+    sh:rule ex:ChildCountRule , ex:GrandchildRule ;
+    # ex:parent is not in the data: a rule infers it.
+    sh:property [
+        sh:path ex:parent ;
+        sh:maxCount 2 ;
+        sh:message "A person has at most two parents." ;
+    ] .
+
+# --- A triple rule ----------------------------------------------------------
+
+# For each person, a triple with the person as subject (the default), the
+# given predicate, and the nodes of a node expression as objects.
+ex:ChildCountRule a sh:TripleRule ;
+    sh:predicate ex:childCount ;
+    sh:object [ shnex:count [ shnex:pathValues ex:child ] ] .
+
+# --- A SPARQL rule ----------------------------------------------------------
+
+# The query is run for each person, as $this. It only applies to the persons
+# that conform to the condition.
+ex:GrandchildRule a sh:SPARQLRule ;
+    sh:condition [ sh:property [ sh:path ex:child ; sh:minCount 1 ] ] ;
+    sh:construct """
+        CONSTRUCT { $this ex:grandchild ?grandchild }
+        WHERE { $this ex:child/ex:child ?grandchild }
+        """ .
+
+# --- A rule template --------------------------------------------------------
+
+# A rule type of one's own: a query with parameters. A rule of this type gives
+# the parameters their values. It is linked to no shape, so it is a global
+# rule: the query runs once, without $this.
+ex:InverseRule a sh:SPARQLRuleTemplate ;
+    rdfs:subClassOf sh:Rule ;
+    sh:parameter [ sh:path ex:property ] , [ sh:path ex:inverse ] ;
+    sh:construct "CONSTRUCT { ?o $inverse ?s } WHERE { ?s $property ?o }" .
+
+ex:ParentRule a ex:InverseRule ;
+    ex:property ex:child ;
+    ex:inverse ex:parent .
+
+# --- Data -------------------------------------------------------------------
+
+ex:ann a ex:Person ; ex:child ex:bob , ex:cat .
+ex:bob a ex:Person ; ex:child ex:dan .
+ex:cat a ex:Person .
+ex:dan a ex:Person .
+ex:eve a ex:Person ; ex:child ex:dan .
+ex:fay a ex:Person ; ex:child ex:dan .      # a third parent for ex:dan

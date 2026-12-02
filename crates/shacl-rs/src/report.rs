@@ -280,6 +280,25 @@ pub fn term_to_json(term: &Term) -> String {
     out
 }
 
+/// The triples of a graph as a JSON array, in a sorted order. Each triple is
+/// an object with `subject`, `predicate` and `object`, which are terms in
+/// the form of [`term_to_json`].
+pub fn triples_to_json(graph: &Graph) -> String {
+    let mut triples: Vec<Triple> = graph.triples().collect();
+    triples.sort_by_cached_key(|t| t.to_string());
+    let mut out = String::new();
+    json_array(&mut out, &triples, |out, triple| {
+        out.push_str("{\"subject\":");
+        json_term(out, &Term::from(triple.subject.clone()));
+        out.push_str(",\"predicate\":");
+        json_term(out, &Term::from(triple.predicate.clone()));
+        out.push_str(",\"object\":");
+        json_term(out, &triple.object);
+        out.push('}');
+    });
+    out
+}
+
 /// A string as a JSON string literal.
 pub fn string_to_json(text: &str) -> String {
     let mut out = String::new();

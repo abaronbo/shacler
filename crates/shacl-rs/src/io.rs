@@ -1,6 +1,6 @@
 //! Reading and writing graphs as text.
 
-use oxttl::{NTriplesParser, TurtleParser, TurtleSerializer};
+use oxttl::{NTriplesParser, NTriplesSerializer, TurtleParser, TurtleSerializer};
 
 use crate::rdf::{Graph, Triple};
 
@@ -42,6 +42,18 @@ pub fn to_turtle(graph: &Graph, prefixes: &[(&str, &str)]) -> String {
     let mut triples: Vec<Triple> = graph.triples().collect();
     triples.sort_by_cached_key(|t| t.to_string());
     triples_to_turtle(&triples, prefixes)
+}
+
+/// Serialises a graph as N-Triples, one line per triple, in a sorted order.
+pub fn to_ntriples(graph: &Graph) -> String {
+    let mut triples: Vec<Triple> = graph.triples().collect();
+    triples.sort_by_cached_key(|t| t.to_string());
+    let mut writer = NTriplesSerializer::new().for_writer(Vec::new());
+    for triple in &triples {
+        // Writing to a Vec cannot fail.
+        let _ = writer.serialize_triple(triple);
+    }
+    String::from_utf8_lossy(&writer.finish()).into_owned()
 }
 
 /// Serialises triples as Turtle in the order given.
