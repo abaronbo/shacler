@@ -202,20 +202,6 @@ Python: `focusNode`, `resultPath`, `value`, `severity`,
 | `examples/` | Small files to try the validator and the rules on |
 | `scripts/` | Build-and-test scripts for the two binding packages |
 
-Inside the engine, a shapes graph is compiled once into an immutable model
-(`compile.rs`, `ir.rs`). A validation run (`validate/`) resolves targets,
-checks conditions, computes value nodes and calls one validator per constraint
-component. Reports are plain data first (`report.rs`); RDF and JSON are
-serialisation steps. `rdf.rs` is the only module that names the `oxrdf` crate,
-and `sparql.rs` (with the dataset adapter in `rdf.rs`) the only one that names
-the SPARQL crates `spargebra` and `spareval`. Node expressions are compiled in
-`compile/expr.rs` and evaluated in `validate/expr.rs`; rules are compiled in
-`compile/rules.rs` and executed in `validate/rules.rs`, which runs them over a
-copy of the data graph that grows with what is inferred. `ui.rs` holds the
-orderings of SHACL UI. `srl/` is SPARQL-RL: a lexer and a parser of its own,
-the checks on rule sets, and the evaluation, which hands each rule body to
-the SPARQL engine as query algebra.
-
 ## Development
 
 ```sh
