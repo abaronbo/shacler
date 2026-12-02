@@ -14,7 +14,7 @@ SHACL 1.2 is still a set of W3C Working Drafts, so this tracks a moving target.
 | --- | --- |
 | Core | Implemented. Passes all 174 Core tests of the W3C test suite. |
 | SHACL-SPARQL | Implemented: `sh:sparql` constraints, SPARQL-based constraint components, the node expressions `sh:select` and `sh:sparqlExpr`, and SPARQL functions declared in the shapes graph. Passes all 99 SPARQL tests of the suite. |
-| Node expressions | Implemented: the function library (`shnex:` and `sparql:`), custom functions, `sh:expression` and `sh:nodeByExpression`. Passes all 284 node expression tests of the suite, 6 of them with a caveat about the way decimals are written (see [Node expressions](#node-expressions)). The optional "Dynamic SHACL" dialect is not implemented. |
+| Node expressions | Implemented: the function library (`shnex:` and `sparql:`), custom functions, `sh:expression` and `sh:nodeByExpression`. Passes all 284 node expression tests of the suite, 6 of them with a caveat about the way decimals are written (see [Node expressions](#node-expressions)). The optional "Dynamic SHACL" dialect is not implemented yet; it is the last item on the roadmap. |
 | Inference rules, UI ordering | Not implemented yet |
 
 Shapes that use a part that is not implemented are reported as a failure

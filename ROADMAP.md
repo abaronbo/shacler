@@ -20,6 +20,7 @@ the project is and how to run it.
 | M5 | Node expressions | Done: all 284 node expression tests and the 5 custom SPARQL function tests |
 | M6 | Inference rules, UI ordering | Not started |
 | M7 | SPARQL-RL text rules language | Not started, optional |
+| M8 | Dynamic SHACL | Not started; last, by the owner's decision |
 
 The W3C suite's main manifest has 609 tests. Their state today
 (`CONFORMANCE.md` has the per-folder table):
@@ -48,7 +49,9 @@ without asking.
 - **Targets.** Rust library, CLI, WebAssembly/JS, Python. The engine therefore
   stays free of I/O, clocks, threads and global state.
 - **Order of work.** Core first, then bindings, then SPARQL, node expressions,
-  rules. Each milestone ends with a measured pass count and a local commit.
+  rules. Dynamic SHACL comes last, after everything else on this roadmap
+  (decided 2026-12-02). Each milestone ends with a measured pass count and a
+  local commit.
 - **Licence.** `MIT OR Apache-2.0` in the manifests. There are no LICENSE
   files yet because the copyright holder (the owner personally, or their
   employer) has not been decided. Ask before adding them.
@@ -267,9 +270,8 @@ How it is built, for whoever changes it:
 Left out on purpose:
 
 - **Dynamic SHACL** (optional in the specification, no tests): any Core
-  parameter as an expression. It needs the compiled constraints to hold an
-  `Expr` per parameter and the syntax checks to move to run time. Ask the
-  owner before starting.
+  parameter as an expression. It is milestone M8, the last one; see
+  section 8.
 - `evaluate` in the command-line tool and the two binding packages.
 - Checking arguments against the `sh:parameter` declarations of a custom
   function; the specification says they are documentation, apart from
@@ -302,7 +304,67 @@ Datalog-style text language (`RULE { } WHERE { }`) with syntax,
 well-formedness, stratification and evaluation tests. It needs its own parser.
 Only worth doing if full coverage of the reports page matters; ask first.
 
-## 8. Other open items
+## 8. Last: M8, Dynamic SHACL
+
+The owner decided on 2026-12-02 that this is done, and that it is done last:
+after M6 and, if M7 is taken up, after M7.
+
+**What it is.** A dialect defined in the "Dynamic SHACL" section of the Node
+Expressions document (`vendor/data-shapes/shacl12-node-expr/`), optional for
+a processor. The parameter of a constraint can be a node expression, which
+is evaluated for each focus node with an empty scope; its output nodes are
+the value of the parameter for that focus node. The two examples of the
+specification:
+
+```turtle
+sh:minInclusive [ shnex:if [ sparql:equals ( [ shnex:pathValues ex:country ] ex:USA ) ] ;
+                  shnex:then 35 ; shnex:else 18 ] .
+sh:in [ shnex:pathValues ( ex:country ex:stateCode ) ] .
+```
+
+- **Which parameters.** All but those whose value may be a blank node
+  already (`sh:node`, `sh:property`, `sh:qualifiedValueShape` and the like):
+  there a blank node is a shape, not an expression.
+- **List-taking parameters** (`sh:in`, `sh:class`, `sh:datatype`, …): the
+  output nodes are the members, in order. A blank node that is a SHACL list
+  is already a list expression of constants, so the two readings agree for
+  lists of constants; decide what a list with a blank-node member means.
+- **Other parameters** need exactly one output node.
+- **Failures.** An evaluation failure, zero or several nodes for a parameter
+  that takes one, or a computed value that breaks the syntax rule of the
+  parameter (a `sh:minInclusive` that is not a literal).
+
+**What it takes in this engine.**
+
+- Today `Builder::constraints` reads each parameter into a typed
+  `ConstraintKind` at compile time and reports a blank node as ill-formed.
+  For M8, a parameter whose value is a blank-node expression has to stay an
+  `Expr`, and the typed value has to be built per focus node. One way that
+  keeps the validators as they are: a `ConstraintKind::Dynamic` that holds
+  the component, the `Expr` per parameter and the constant parameters, and
+  that `Run` turns into an ordinary `Constraint` for the focus node by
+  running the same parsing code `Builder::constraints` uses, then executes.
+  That needs the parameter parsing split from the `Builder` so it can run
+  on computed terms and return a `Failure` instead of recording a problem.
+- Components with several parameters (`sh:pattern` with `sh:flags`,
+  qualified counts, `sh:closed` with `sh:ignoredProperties`) can have some
+  dynamic and some constant.
+- `sh:pattern` compiles a regular expression; computed patterns should be
+  cached per run.
+- Reifier-based settings (`sh:severity`, `sh:message`, `sh:deactivated` on
+  the parameter triple) and generated messages have to keep working;
+  messages should show the computed value.
+- Leave `sh:path`, targets and the shape-valued parameters alone.
+- An option to switch the dialect off is worth considering: with it on, a
+  blank node at a parameter that used to be a syntax error becomes an
+  expression, or an ill-formed expression.
+
+**Tests.** The W3C suite has none, so write them in
+`crates/shacl-rs/tests/`: the two examples of the specification, each kind
+of failure, and one constraint component of every parameter type. Check
+whether the suite has gained tests by then.
+
+## 9. Other open items
 
 Not tied to a milestone. Roughly by value.
 
@@ -323,17 +385,17 @@ Not tied to a milestone. Roughly by value.
 | Oxigraph 0.6 | Will break the pinned versions. Do it as its own task; the changes should be confined to `rdf.rs`, `io.rs`, `sparql.rs` and the testsuite's canonicalisation call. |
 | Result annotations | `sh:resultAnnotation` on SPARQL constraints and validators; see section 4. |
 | Expression evaluation in the CLI and the bindings | `shacl_rs::evaluate` is Rust only. A `shacl-rs eval` command, `Shapes.evaluate` in JavaScript and Python (rule 8: both, with the type declarations and binding tests). |
-| Dynamic SHACL | Optional dialect of the Node Expressions document; see section 5. |
 | Decimal lexical forms in the node expression tests | Six tests expect `4.0`-style decimals; see section 5. Either raise it upstream or decide to write decimals that way. |
 | Derived values through `sh:node` | `shnex:pathValues` only finds property shapes one `sh:property` step below a shape with targets; see section 5. |
 | Query cost | Each execution clones and rewrites the query algebra, and `spareval` re-optimises it. Fine so far (see section 4); if a profile says otherwise, cache the rewritten algebra per shape and bind through a custom function instead of `VALUES`. |
 
-## 9. Known limitations of the current build
+## 10. Known limitations of the current build
 
 - Core, SHACL-SPARQL and node expressions; inference rules, custom targets
   (`sh:target`) and the rest are a failure of kind `unsupported`.
-- Dynamic SHACL is not implemented: a blank node as the value of a Core
-  parameter such as `sh:minInclusive` is ill-formed, not an expression.
+- Dynamic SHACL is not implemented (it is M8): a blank node as the value of
+  a Core parameter such as `sh:minInclusive` is ill-formed, not an
+  expression.
 - A build without the `sparql` feature reports the `sparql:` functions,
   `shnex:min`, `shnex:max`, `shnex:sum` and `shnex:orderBy` as unsupported.
 - Queries see one graph, the data graph, as the default graph. There are no
