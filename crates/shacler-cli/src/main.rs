@@ -126,7 +126,7 @@ struct ValidateArgs {
     shapes: Option<PathBuf>,
 
     /// How to print the validation report.
-    #[arg(short, long, value_enum, default_value_t = Format::Text)]
+    #[arg(short, long, value_enum, default_value_t = Format::Turtle)]
     format: Format,
 
     /// Severities that should not make the data non-conforming. By default

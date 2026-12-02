@@ -23,7 +23,13 @@ fn stdout(output: &Output) -> String {
 #[test]
 fn non_conforming_data_exits_with_1_and_lists_the_results() {
     let file = suite("property/someValue-001.ttl");
-    let output = run(&["validate", "--data", file.to_str().unwrap()]);
+    let output = run(&[
+        "validate",
+        "--data",
+        file.to_str().unwrap(),
+        "--format",
+        "text",
+    ]);
     assert_eq!(output.status.code(), Some(1));
     let text = stdout(&output);
     assert!(text.starts_with("Conforms: false (1 result)"), "{text}");
@@ -37,9 +43,25 @@ fn non_conforming_data_exits_with_1_and_lists_the_results() {
 #[test]
 fn conforming_data_exits_with_0() {
     let file = suite("misc/deactivated-003.ttl");
-    let output = run(&["validate", "--data", file.to_str().unwrap()]);
+    let output = run(&[
+        "validate",
+        "--data",
+        file.to_str().unwrap(),
+        "--format",
+        "text",
+    ]);
     assert_eq!(output.status.code(), Some(0));
     assert!(stdout(&output).starts_with("Conforms: true (0 results)"));
+}
+
+#[test]
+fn the_report_is_turtle_by_default() {
+    let file = suite("misc/deactivated-003.ttl");
+    let output = run(&["validate", "--data", file.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = stdout(&output);
+    assert!(text.contains("a sh:ValidationReport"), "{text}");
+    assert!(text.contains("sh:conforms true"), "{text}");
 }
 
 #[test]
@@ -86,7 +108,13 @@ fn separate_shapes_file() {
 #[test]
 fn sparql_constraints_and_components_are_validated() {
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/orders.ttl");
-    let output = run(&["validate", "--data", file.to_str().unwrap()]);
+    let output = run(&[
+        "validate",
+        "--data",
+        file.to_str().unwrap(),
+        "--format",
+        "text",
+    ]);
     assert_eq!(output.status.code(), Some(1));
     let text = stdout(&output);
     assert!(text.starts_with("Conforms: false (2 results)"), "{text}");
@@ -107,7 +135,13 @@ fn sparql_constraints_and_components_are_validated() {
 #[test]
 fn node_expressions_are_evaluated() {
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/library.ttl");
-    let output = run(&["validate", "--data", file.to_str().unwrap()]);
+    let output = run(&[
+        "validate",
+        "--data",
+        file.to_str().unwrap(),
+        "--format",
+        "text",
+    ]);
     assert_eq!(output.status.code(), Some(1));
     let text = stdout(&output);
     assert!(text.starts_with("Conforms: false (3 results)"), "{text}");
@@ -170,7 +204,13 @@ fn infer_prints_the_inferred_triples() {
 #[test]
 fn validation_uses_the_rules_a_shapes_graph_asks_for() {
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/family.ttl");
-    let output = run(&["validate", "--data", file.to_str().unwrap()]);
+    let output = run(&[
+        "validate",
+        "--data",
+        file.to_str().unwrap(),
+        "--format",
+        "text",
+    ]);
     assert_eq!(output.status.code(), Some(1));
     let text = stdout(&output);
     assert!(text.starts_with("Conforms: false (1 result)"), "{text}");

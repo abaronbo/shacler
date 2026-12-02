@@ -29,7 +29,7 @@ shacler validate --data examples/people.ttl
 shacler validate --data examples/orders.ttl          # SHACL-SPARQL
 shacler validate --data examples/library.ttl         # node expressions
 shacler validate --data data.ttl --shapes shapes.ttl
-shacler validate --data data.ttl --shapes shapes.ttl --format turtle   # or json
+shacler validate --data data.ttl --shapes shapes.ttl --format text     # or json; Turtle is the default
 shacler validate --data data.ttl --shapes shapes.ttl --allow-severity warning info
 
 shacler infer --data examples/family.ttl             # inference rules
