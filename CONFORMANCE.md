@@ -48,3 +48,22 @@ XSD 1.1, writes `4`.
 - `node-expr/shnex-sparql/round-example`
 - `node-expr/shnex-sparql/seconds-example`
 - `node-expr/shnex/sum-totalRevenue`
+
+## SPARQL-RL
+
+The tests of the rules language SPARQL 1.2 RL, which have a root manifest
+of their own (`sparql-rl/manifest-sparql-rl.ttl`) and are named by their
+IRI below `https://w3c.github.io/rdf-tests/`. A syntax, well-formedness
+or stratification test passes if the rule set is accepted, or is
+rejected at exactly that stage; an evaluation test passes if the
+inference graph is isomorphic to the expected graph.
+
+| Folder | Tests | Passed | Failed | Unsupported |
+|---|---:|---:|---:|---:|
+| `sparql-rl/eval` | 66 | 66 | 0 | 0 |
+| `sparql-rl/eval2` | 4 | 4 | 0 | 0 |
+| `sparql-rl/examples` | 5 | 5 | 0 | 0 |
+| `sparql-rl/stratification` | 21 | 21 | 0 | 0 |
+| `sparql-rl/syntax` | 212 | 212 | 0 | 0 |
+| `sparql-rl/wellformed` | 59 | 59 | 0 | 0 |
+| **Total** | **367** | **367** | **0** | **0** |

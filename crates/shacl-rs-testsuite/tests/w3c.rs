@@ -1,15 +1,17 @@
-//! `cargo test -p shacl-rs-testsuite` runs the W3C suite, one trial per test.
+//! `cargo test -p shacl-rs-testsuite` runs the W3C suite, one trial per test:
+//! the tests of the main manifest, then the SPARQL-RL tests.
 //!
-//! Filter by folder with e.g. `cargo test -p shacl-rs-testsuite -- core/node`.
+//! Filter by folder with e.g. `cargo test -p shacl-rs-testsuite -- core/node`
+//! or `-- sparql-rl/eval`.
 //! Tests listed in `ignored.toml` are reported as ignored. A test that is
 //! listed there by name but passes is an error, so the list cannot go stale.
 
 use libtest_mimic::{Arguments, Failed, Trial};
-use shacl_rs_testsuite::{Outcome, run_suite, table};
+use shacl_rs_testsuite::{Outcome, run_srl_suite, run_suite, table};
 
 fn main() {
     let args = Arguments::from_args();
-    let runs = match run_suite() {
+    let (runs, srl_runs) = match run_suite().and_then(|runs| Ok((runs, run_srl_suite()?))) {
         Ok(runs) => runs,
         Err(e) => {
             eprintln!("could not load the test suite: {e}");
@@ -17,10 +19,11 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let summary = table(&runs);
+    let summary = format!("{}\nSPARQL-RL\n{}", table(&runs), table(&srl_runs));
 
     let trials: Vec<Trial> = runs
         .into_iter()
+        .chain(srl_runs)
         .map(|run| {
             let outcome = run.outcome;
             let stale = matches!(&run.ignored, Some(i) if i.exact) && outcome == Outcome::Pass;

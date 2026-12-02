@@ -12,11 +12,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 use shacl_rs::rdf::{Term, is_iri};
+use shacl_rs::srl::RuleSet;
 use shacl_rs::ui::Entry;
 use shacl_rs::vocab::sh;
 use shacl_rs::{FailureKind, NamedNode, Options, Shapes};
 
-use manifest::{BASE, Loader, TestCase, mf, sht};
+use manifest::{BASE, Loader, SRL_MANIFEST, TestCase, mf, sht, srlt};
 
 /// What happened when a test ran.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,8 +98,18 @@ fn ignore_for(id: &str, list: &[(String, String)]) -> Option<Ignore> {
 
 /// Loads and runs every test of the main manifest.
 pub fn run_suite() -> Result<Vec<TestRun>, String> {
+    run_manifest(&format!("{BASE}manifest.ttl"))
+}
+
+/// Loads and runs every SPARQL-RL test. They have a root manifest of their
+/// own, which the main manifest does not include.
+pub fn run_srl_suite() -> Result<Vec<TestRun>, String> {
+    run_manifest(SRL_MANIFEST)
+}
+
+fn run_manifest(manifest_iri: &str) -> Result<Vec<TestRun>, String> {
     let mut loader = Loader::new(suite_root());
-    let tests = loader.tests(&format!("{BASE}manifest.ttl"))?;
+    let tests = loader.tests(manifest_iri)?;
     let ignores = ignore_list();
     Ok(tests
         .into_iter()
@@ -125,6 +136,13 @@ pub fn run_test(loader: &mut Loader, test: &TestCase) -> Outcome {
         sht::EVAL_NODE_EXPR => run_eval_node_expr(test, false),
         sht::INFER => run_infer(loader, test),
         sht::EVAL_ORDER => run_eval_order(loader, test),
+        srlt::POSITIVE_SYNTAX => run_srl_check(loader, test, Stage::Syntax, true),
+        srlt::NEGATIVE_SYNTAX => run_srl_check(loader, test, Stage::Syntax, false),
+        srlt::POSITIVE_WELL_FORMEDNESS => run_srl_check(loader, test, Stage::WellFormedness, true),
+        srlt::NEGATIVE_WELL_FORMEDNESS => run_srl_check(loader, test, Stage::WellFormedness, false),
+        srlt::POSITIVE_STRATIFICATION => run_srl_check(loader, test, Stage::Stratification, true),
+        srlt::NEGATIVE_STRATIFICATION => run_srl_check(loader, test, Stage::Stratification, false),
+        srlt::EVAL => run_srl_eval(loader, test),
         other => Outcome::Unsupported(format!(
             "no handler for test type {}",
             other.rsplit('#').next().unwrap_or(other)
@@ -139,6 +157,120 @@ pub fn run_test(loader: &mut Loader, test: &TestCase) -> Outcome {
                 .or_else(|| panic.downcast_ref::<&str>().copied())
                 .unwrap_or("unknown panic");
             Outcome::Fail(format!("the engine panicked: {message}"))
+        }
+    }
+}
+
+/// What a SPARQL-RL test of a rule set checks. The stages are in the order
+/// in which a rule set is prepared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    Syntax,
+    WellFormedness,
+    Stratification,
+}
+
+/// The stage at which the engine rejects a rule set, if it is one the tests
+/// know.
+fn rejected_at(error: &shacl_rs::srl::Error) -> Option<Stage> {
+    use shacl_rs::srl::ErrorKind;
+    match error.kind() {
+        ErrorKind::Syntax => Some(Stage::Syntax),
+        ErrorKind::NotWellFormed => Some(Stage::WellFormedness),
+        ErrorKind::NotStratified => Some(Stage::Stratification),
+        ErrorKind::Imports => None,
+    }
+}
+
+/// The rule set at `iri`, parsed with `iri` as its base.
+fn rule_set(loader: &Loader, iri: &str) -> Result<Result<RuleSet, shacl_rs::srl::Error>, String> {
+    Ok(RuleSet::parse(&loader.text(iri)?, Some(iri)))
+}
+
+/// Runs a SPARQL-RL syntax, well-formedness or stratification test: the
+/// rule set at `mf:action` has to pass the stage (a positive test) or be
+/// rejected at exactly that stage (a negative one).
+///
+/// A positive test says nothing about the later stages, so a rule set that
+/// the engine rejects later still passes it. One that is rejected earlier
+/// than the stage under test fails: the tests of a stage are all meant to
+/// get that far.
+fn run_srl_check(loader: &Loader, test: &TestCase, stage: Stage, positive: bool) -> Outcome {
+    let Some(Term::NamedNode(action)) = test.graph.object(&test.node, mf::ACTION) else {
+        return Outcome::Fail("mf:action is not the IRI of a rule set".to_owned());
+    };
+    let parsed = match rule_set(loader, action.as_str()) {
+        Ok(parsed) => parsed,
+        Err(e) => return Outcome::Fail(e),
+    };
+    let name = test.name.as_deref().unwrap_or_default();
+    let error = match parsed {
+        Ok(_) if positive => return Outcome::Pass,
+        Ok(_) => {
+            return Outcome::Fail(format!(
+                "{name}: the rule set was accepted, but the test expects it to be rejected"
+            ));
+        }
+        Err(error) => error,
+    };
+    match (rejected_at(&error), positive) {
+        (None, _) => Outcome::Unsupported(format!("{name}: {error}")),
+        (Some(at), true) if at > stage => Outcome::Pass,
+        (Some(at), false) if at == stage => Outcome::Pass,
+        _ => Outcome::Fail(format!("{name}: {error}")),
+    }
+}
+
+/// Runs a SPARQL-RL evaluation test: the rule set at `srlt:ruleset` is
+/// evaluated on the graph at `srlt:data`, and the inference graph has to be
+/// isomorphic to the graph at `mf:result`.
+fn run_srl_eval(loader: &mut Loader, test: &TestCase) -> Outcome {
+    let graph = &test.graph;
+    let Some(action) = graph.object(&test.node, mf::ACTION) else {
+        return Outcome::Fail("the test has no mf:action".to_owned());
+    };
+    let iri_of = |subject: &Term, predicate: &str| match graph.object(subject, predicate) {
+        Some(Term::NamedNode(iri)) => Ok(iri.into_string()),
+        _ => Err(format!("<{predicate}> is not the IRI of a file")),
+    };
+    let files = iri_of(&action, srlt::RULESET).and_then(|rules| {
+        Ok((
+            rules,
+            iri_of(&action, srlt::DATA)?,
+            iri_of(&test.node, mf::RESULT)?,
+        ))
+    });
+    let (rules, data, result) = match files {
+        Ok(files) => files,
+        Err(e) => return Outcome::Fail(e),
+    };
+    let rules = match rule_set(loader, &rules) {
+        Ok(Ok(rules)) => rules,
+        Ok(Err(error)) if rejected_at(&error).is_none() => {
+            return Outcome::Unsupported(error.to_string());
+        }
+        Ok(Err(error)) => return Outcome::Fail(error.to_string()),
+        Err(e) => return Outcome::Fail(e),
+    };
+    let (data, expected) = match loader.graph(&data).and_then(|data| {
+        let expected = loader.graph(&result)?;
+        Ok((data, expected))
+    }) {
+        Ok(graphs) => graphs,
+        Err(e) => return Outcome::Fail(e),
+    };
+    match shacl_rs::srl::infer(&data, &rules, &Options::default()) {
+        Err(failure) if failure.kind() == FailureKind::Unsupported => {
+            Outcome::Unsupported(failure.to_string())
+        }
+        Err(failure) => Outcome::Fail(format!("the engine reported a failure: {failure}")),
+        Ok(inferred) => {
+            let expected: Vec<shacl_rs::Triple> = expected.triples().collect();
+            let actual: Vec<shacl_rs::Triple> = inferred.triples().collect();
+            match compare::compare_triples(&expected, &actual) {
+                Ok(()) => Outcome::Pass,
+                Err(diff) => Outcome::Fail(diff),
+            }
         }
     }
 }
@@ -542,20 +674,9 @@ pub fn table(runs: &[TestRun]) -> String {
     out
 }
 
-/// The same table as Markdown, for `CONFORMANCE.md`.
-pub fn conformance_markdown(runs: &[TestRun], suite_commit: &str) -> String {
+/// The table of pass counts per folder as Markdown.
+fn markdown_table(runs: &[TestRun], out: &mut String) {
     let (by_folder, total) = tally(runs);
-    let mut out = String::new();
-    out.push_str("# Conformance\n\n");
-    out.push_str("Results of the W3C SHACL 1.2 test suite, generated by\n");
-    out.push_str("`cargo run -p shacl-rs-testsuite -- --conformance CONFORMANCE.md`.\n\n");
-    let _ = writeln!(
-        out,
-        "- Test suite: `w3c/data-shapes` at commit `{suite_commit}`"
-    );
-    out.push_str("- Specification: SHACL 1.2 Working Drafts (Core dated 2026-11-26)\n\n");
-    out.push_str("\"Unsupported\" counts tests whose type has no handler yet, or whose shapes\n");
-    out.push_str("graph uses a feature the engine reports as not implemented.\n\n");
     out.push_str("| Folder | Tests | Passed | Failed | Unsupported |\n");
     out.push_str("|---|---:|---:|---:|---:|\n");
     for (name, c) in &by_folder {
@@ -570,10 +691,43 @@ pub fn conformance_markdown(runs: &[TestRun], suite_commit: &str) -> String {
         "| **Total** | **{}** | **{}** | **{}** | **{}** |",
         total.total, total.passed, total.failed, total.unsupported
     );
+}
+
+/// The tests that do not pass, as a Markdown list under `heading`.
+fn markdown_failing(runs: &[TestRun], heading: &str, out: &mut String) {
     let failing: Vec<&TestRun> = runs
         .iter()
         .filter(|r| matches!(r.outcome, Outcome::Fail(_)))
         .collect();
+    if failing.is_empty() {
+        return;
+    }
+    let _ = write!(out, "\n{heading}\n\n");
+    for run in failing {
+        let reason = run
+            .ignored
+            .as_ref()
+            .map(|i| format!(": {}", i.reason))
+            .unwrap_or_default();
+        let _ = writeln!(out, "- `{}`{reason}", run.test.id);
+    }
+}
+
+/// The pass counts as Markdown, for `CONFORMANCE.md`: the tests of the main
+/// manifest, then the SPARQL-RL tests.
+pub fn conformance_markdown(runs: &[TestRun], srl_runs: &[TestRun], suite_commit: &str) -> String {
+    let mut out = String::new();
+    out.push_str("# Conformance\n\n");
+    out.push_str("Results of the W3C SHACL 1.2 test suite, generated by\n");
+    out.push_str("`cargo run -p shacl-rs-testsuite -- --conformance CONFORMANCE.md`.\n\n");
+    let _ = writeln!(
+        out,
+        "- Test suite: `w3c/data-shapes` at commit `{suite_commit}`"
+    );
+    out.push_str("- Specification: SHACL 1.2 Working Drafts (Core dated 2026-11-26)\n\n");
+    out.push_str("\"Unsupported\" counts tests whose type has no handler yet, or whose shapes\n");
+    out.push_str("graph uses a feature the engine reports as not implemented.\n\n");
+    markdown_table(runs, &mut out);
     let by_value: Vec<&TestRun> = runs.iter().filter(|r| r.by_value).collect();
     if !by_value.is_empty() {
         out.push_str("\n## Passing by value\n\n");
@@ -586,21 +740,22 @@ pub fn conformance_markdown(runs: &[TestRun], suite_commit: &str) -> String {
             let _ = writeln!(out, "- `{}`", run.test.id);
         }
     }
-    if !failing.is_empty() {
-        out.push_str("\n## Failing tests\n\n");
-        for run in failing {
-            let reason = run
-                .ignored
-                .as_ref()
-                .map(|i| format!(": {}", i.reason))
-                .unwrap_or_default();
-            let _ = writeln!(out, "- `{}`{reason}", run.test.id);
-        }
-    }
+    markdown_failing(runs, "## Failing tests", &mut out);
+    out.push_str("\n## SPARQL-RL\n\n");
+    out.push_str("The tests of the rules language SPARQL 1.2 RL, which have a root manifest\n");
+    out.push_str("of their own (`sparql-rl/manifest-sparql-rl.ttl`) and are named by their\n");
+    out.push_str("IRI below `https://w3c.github.io/rdf-tests/`. A syntax, well-formedness\n");
+    out.push_str("or stratification test passes if the rule set is accepted, or is\n");
+    out.push_str("rejected at exactly that stage; an evaluation test passes if the\n");
+    out.push_str("inference graph is isomorphic to the expected graph.\n\n");
+    markdown_table(srl_runs, &mut out);
+    markdown_failing(srl_runs, "### Failing SPARQL-RL tests", &mut out);
     out
 }
 
-/// An EARL report in the form the W3C implementation-report page reads.
+/// An EARL report in the form the W3C implementation-report page reads: of
+/// the tests of the main manifest, or of the SPARQL-RL tests, which are
+/// reported separately.
 pub fn earl(runs: &[TestRun]) -> String {
     const SUBJECT: &str = "https://crates.io/crates/shacl-rs";
     let mut out = String::new();
@@ -617,10 +772,15 @@ pub fn earl(runs: &[TestRun]) -> String {
             Outcome::Fail(_) => "earl:failed",
             Outcome::Unsupported(_) => "earl:untested",
         };
+        // The SPARQL-RL tests have IRIs that the report page knows them by.
+        let test = if run.test.iri.starts_with(manifest::SRL_TESTS) {
+            run.test.iri.clone()
+        } else {
+            format!("urn:x-shacl-test:/{}", run.test.id)
+        };
         let _ = writeln!(
             out,
-            "[ a earl:Assertion ;\n  earl:assertedBy <{SUBJECT}> ;\n  earl:subject <{SUBJECT}> ;\n  earl:test <urn:x-shacl-test:/{}> ;\n  earl:result [ a earl:TestResult ; earl:mode earl:automatic ; earl:outcome {outcome} ] ] .",
-            run.test.id
+            "[ a earl:Assertion ;\n  earl:assertedBy <{SUBJECT}> ;\n  earl:subject <{SUBJECT}> ;\n  earl:test <{test}> ;\n  earl:result [ a earl:TestResult ; earl:mode earl:automatic ; earl:outcome {outcome} ] ] ."
         );
     }
     out

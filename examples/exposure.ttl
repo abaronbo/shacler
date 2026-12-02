@@ -1,0 +1,12 @@
+# Data for examples/exposure.srl.
+
+@prefix :    <http://example.com/> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+
+:frontend rdf:type :Component ; :dependsOn :app .
+:app      rdf:type :Component ; :dependsOn :db , :logger .
+:db       rdf:type :Component ; :hasVulnerability :vuln1 , :vuln2 .
+:logger   rdf:type :Component .
+
+:vuln1 :severity 9.1 .
+:vuln2 :severity 4.3 .

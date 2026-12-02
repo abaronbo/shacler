@@ -20,7 +20,9 @@ pub enum FailureKind {
     Sparql,
     /// A rule cannot be executed: none of its rule types is one this engine
     /// knows, it asks for a rule processor this engine does not have, or it
-    /// lacks a value for a parameter of its rule template.
+    /// lacks a value for a parameter of its rule template. Also what a
+    /// SPARQL-RL document that is not a rule set becomes as a failure
+    /// (see [`crate::srl::Error`]).
     Rule,
     /// The shapes graph uses a feature this engine does not implement yet.
     Unsupported,

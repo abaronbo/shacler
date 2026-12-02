@@ -18,6 +18,7 @@ pub mod mf {
     pub const ACTION: &str = "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#action";
     pub const RESULT: &str = "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#result";
     pub const STATUS: &str = "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#status";
+    pub const NAME: &str = "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#name";
 }
 
 /// The SHACL test vocabulary.
@@ -47,11 +48,46 @@ pub mod sht {
     pub const MEMBERS: &str = "http://www.w3.org/ns/shacl-test#members";
 }
 
+/// The IRI the SPARQL-RL tests are named under. Their manifests are files of
+/// the suite like the others, but the tests have IRIs of their own.
+pub const SRL_TESTS: &str = "https://w3c.github.io/rdf-tests/sparql-rl/";
+
+/// The root manifest of the SPARQL-RL tests, which the main manifest does
+/// not include.
+pub const SRL_MANIFEST: &str =
+    "https://w3c.github.io/data-shapes/shacl12-test-suite/tests/sparql-rl/manifest-sparql-rl.ttl";
+
+/// The SPARQL-RL test vocabulary.
+pub mod srlt {
+    pub const NS: &str = "http://www.w3.org/ns/sparql-rl-tests#";
+    pub const POSITIVE_SYNTAX: &str =
+        "http://www.w3.org/ns/sparql-rl-tests#RulesPositiveSyntaxTest";
+    pub const NEGATIVE_SYNTAX: &str =
+        "http://www.w3.org/ns/sparql-rl-tests#RulesNegativeSyntaxTest";
+    pub const POSITIVE_WELL_FORMEDNESS: &str =
+        "http://www.w3.org/ns/sparql-rl-tests#RulesPositiveWellFormednessTest";
+    pub const NEGATIVE_WELL_FORMEDNESS: &str =
+        "http://www.w3.org/ns/sparql-rl-tests#RulesNegativeWellFormednessTest";
+    pub const POSITIVE_STRATIFICATION: &str =
+        "http://www.w3.org/ns/sparql-rl-tests#RulesPositiveStratificationTest";
+    pub const NEGATIVE_STRATIFICATION: &str =
+        "http://www.w3.org/ns/sparql-rl-tests#RulesNegativeStratificationTest";
+    pub const EVAL: &str = "http://www.w3.org/ns/sparql-rl-tests#RulesEvalTest";
+    pub const RULESET: &str = "http://www.w3.org/ns/sparql-rl-tests#ruleset";
+    pub const DATA: &str = "http://www.w3.org/ns/sparql-rl-tests#data";
+}
+
 /// One entry of a manifest.
 #[derive(Clone, Debug)]
 pub struct TestCase {
     /// Path-like name relative to the tests folder, e.g. `core/node/and-001`.
+    /// A SPARQL-RL test is named by its IRI below [`SRL_TESTS`], e.g.
+    /// `sparql-rl/syntax/test_1`.
     pub id: String,
+    /// The IRI of the test.
+    pub iri: String,
+    /// The value of `mf:name`, if the test has one.
+    pub name: Option<String>,
     /// The test type IRI, e.g. `sht:Validate`.
     pub kind: String,
     /// True unless the test is marked `sht:proposed`.
@@ -86,6 +122,12 @@ impl Loader {
             .ok_or_else(|| format!("<{iri}> is outside the test suite"))?;
         let rel = rel.split('#').next().unwrap_or(rel);
         Ok(self.root.join(rel))
+    }
+
+    /// The text of the file at `iri`.
+    pub fn text(&self, iri: &str) -> Result<String, String> {
+        let path = self.local_path(iri)?;
+        std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// The graph at `iri`, parsed with `iri` as its base.
@@ -149,11 +191,18 @@ impl Loader {
                 let Term::NamedNode(iri) = &node else {
                     return Err(format!("test entry {node} in <{file_iri}> is not an IRI"));
                 };
-                let id = iri
-                    .as_str()
-                    .strip_prefix(BASE)
-                    .unwrap_or(iri.as_str())
-                    .to_owned();
+                let id = match iri.as_str().strip_prefix(SRL_TESTS) {
+                    Some(rest) => format!("sparql-rl/{rest}"),
+                    None => iri
+                        .as_str()
+                        .strip_prefix(BASE)
+                        .unwrap_or(iri.as_str())
+                        .to_owned(),
+                };
+                let name = match graph.object(&node, mf::NAME) {
+                    Some(Term::Literal(name)) => Some(name.value().to_owned()),
+                    _ => None,
+                };
                 let kind = graph
                     .types(&node)
                     .into_iter()
@@ -168,6 +217,8 @@ impl Loader {
                     .any(|s| is_iri(s, sht::PROPOSED));
                 tests.push(TestCase {
                     id,
+                    iri: iri.as_str().to_owned(),
+                    name,
                     kind,
                     approved,
                     file_iri: file_iri.to_owned(),

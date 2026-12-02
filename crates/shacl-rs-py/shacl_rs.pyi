@@ -16,9 +16,9 @@ class ShaclFailure(Exception):
     'nodeExpression', 'sparql', 'rule' or 'unsupported'."""
 
 class ParseError(ValueError):
-    """The data or shapes text is not valid."""
+    """The data, shapes or rules text is not valid."""
 
-    source: Literal["data", "shapes"]
+    source: Literal["data", "shapes", "rules"]
 
 class Report:
     """A validation report."""
@@ -76,6 +76,26 @@ class Shapes:
     ) -> dict[str, Any]:
         """Executes the inference rules of the shapes graph. See `infer`."""
 
+class RuleSet:
+    """A SPARQL-RL rule set, parsed and ready to be evaluated.
+
+    Raises ParseError for a syntax error, and ShaclFailure if a rule is not
+    well-formed or the rules cannot be stratified (kind 'rule'), or if the
+    document has IMPORTS (kind 'unsupported')."""
+
+    def __init__(self, text: str, *, base_iri: Optional[str] = None) -> None: ...
+    def __len__(self) -> int:
+        """The number of rules."""
+    def infer(
+        self,
+        data: str,
+        *,
+        data_format: Format = "turtle",
+        data_base_iri: Optional[str] = None,
+        max_inferred_triples: int = 1_000_000,
+    ) -> dict[str, Any]:
+        """Evaluates the rule set on a data graph. See `infer_rules`."""
+
 def validate(
     data: str,
     shapes: Union[str, Shapes],
@@ -125,3 +145,24 @@ def infer(
 
     Raises ParseError for invalid input text and ShaclFailure if the rules
     cannot be executed."""
+
+def infer_rules(
+    data: str,
+    rules: Union[str, RuleSet],
+    *,
+    data_format: Format = "turtle",
+    data_base_iri: Optional[str] = None,
+    rules_base_iri: Optional[str] = None,
+    max_inferred_triples: int = 1_000_000,
+) -> dict[str, Any]:
+    """Evaluates a SPARQL-RL rule set on a data graph and returns the
+    inferred triples: the triples of its DATA blocks and the triples its
+    rules produce, without those the data graph has.
+
+    The result is a dict with `triples` and `turtle`, as `infer` returns
+    it; the Turtle uses the prefixes of the rule set. `rules_base_iri`
+    resolves relative IRIs in the rules text until it declares a base with
+    BASE.
+
+    Raises ParseError for invalid input text and ShaclFailure if the rule
+    set cannot be evaluated."""

@@ -5,7 +5,7 @@ the project stands, what was decided and should not be reopened, how to work in
 the repository, and what to build next, in order, with the facts already
 gathered for each step.
 
-Last updated 2026-12-02, after M6. Read [README.md](README.md) first for what
+Last updated 2026-12-02, after M7. Read [README.md](README.md) first for what
 the project is and how to run it.
 
 ## 1. Where things stand
@@ -19,7 +19,7 @@ the project is and how to run it.
 | M4 | SHACL-SPARQL | Done: all 94 tests of SPARQL validation and the SPARQL node expressions |
 | M5 | Node expressions | Done: all 284 node expression tests and the 5 custom SPARQL function tests |
 | M6 | Inference rules, UI ordering | Done: all 48 inference rule tests and the 4 UI ordering tests |
-| M7 | SPARQL-RL text rules language | Not started, optional |
+| M7 | SPARQL-RL text rules language | Done: all 367 tests of the SPARQL-RL suite |
 | M8 | Dynamic SHACL | Not started; last, by the owner's decision |
 
 The W3C suite's main manifest has 609 tests, and all of them pass
@@ -34,7 +34,15 @@ The W3C suite's main manifest has 609 tests, and all of them pass
 | `sht:Infer` and `sht:Validate` in `inference-rules/` | 48 | 48 | 42 and 6 |
 | `sht:EvalOrder` in `ui/` | 4 | 4 | all still `sht:proposed` |
 
-What the main manifest does not include is the SPARQL-RL suite (section 7).
+The SPARQL-RL suite has a root manifest of its own, with 367 tests, and all of
+them pass (section 7):
+
+| Test type | Count | Passing |
+| --- | ---: | ---: |
+| `srlt:RulesPositiveSyntaxTest`, `srlt:RulesNegativeSyntaxTest` | 212 | 212 |
+| `srlt:RulesPositiveWellFormednessTest`, `...Negative...` | 59 | 59 |
+| `srlt:RulesPositiveStratificationTest`, `...Negative...` | 21 | 21 |
+| `srlt:RulesEvalTest` | 75 | 75 |
 
 The git history is local only: there is no remote, and nothing has been pushed
 or published.
@@ -82,6 +90,7 @@ Rules the code follows. Keep them, or change them deliberately and say so.
    types; this rule keeps that upgrade inside one file. In the same way, only
    `sparql.rs` names `spargebra` and `spareval`, plus the dataset adapter
    `rdf::query`, which is in `rdf.rs` because it needs the `*Ref` types.
+   `rdf.rs` also wraps `oxiri` (IRI resolution, for SPARQL-RL's `BASE`).
 2. **Compile once, validate many times.** `compile.rs` turns a shapes graph
    into the immutable model in `ir.rs`. Adding a constraint component means: a
    `ConstraintKind` variant, a block in `Builder::constraints`, a validator in
@@ -111,13 +120,17 @@ Rules the code follows. Keep them, or change them deliberately and say so.
    TypeScript block), and into the binding tests. A new result field or
    failure kind needs the same two type declarations updated. `infer`
    follows the same rule: both packages return `triples` (from
-   `report::triples_to_json`) and `turtle`.
-9. **One commit per finished step**, message ending with the co-author line
-   used in the existing history. Regenerate `CONFORMANCE.md` in that commit.
+   `report::triples_to_json`) and `turtle`. So do `inferRules` /
+   `infer_rules` and the `RuleSet` class for SPARQL-RL.
+9. **One commit per finished step**, with a short, plain message: one line
+   that says what was added. No milestone label, no description and no
+   co-author line (the owner's preference, 2026-12-02). Regenerate
+   `CONFORMANCE.md` in that commit.
 10. **The engine builds without SPARQL.** `sparql_off.rs` stands in for
     `sparql.rs` when the cargo feature `sparql` is off, with the same items,
     so no other module needs `cfg`. Run
     `cargo test -p shacl-rs --no-default-features` after touching either.
+    That includes `RuleQuery`, which SPARQL-RL evaluates rule bodies with.
 
 Where to read the specifications: the submodule has them as HTML, for example
 `vendor/data-shapes/shacl12-core/index.html`, `shacl12-sparql/`,
@@ -389,21 +402,139 @@ Left out on purpose:
 - From SHACL UI, everything but the three orderings. Ties are broken by
   identifier instead of label, and `shui:hidden` is not applied.
 
-## 7. Next, and optional: M7, SPARQL-RL
+## 7. Done: M7, SPARQL-RL
 
-With M6 done this is the next milestone in order, and the owner has not yet
-said whether to do it. Ask before starting. If the answer is no, M8 is next.
+SPARQL 1.2 RL (`vendor/data-shapes/sparql12-rl/`), the text language
+`RULE { head } WHERE { body }`: triple patterns with everything Turtle 1.2
+and SPARQL 1.2 can write, `FILTER`, `NOT`, `SET`, `GROUP` with `COUNT`,
+`MIN`, `MAX` and `SUM`, `DATA` blocks, `NOT GROUND` and `WHERE GROUND`,
+well-formedness, stratification and evaluation. It is the module
+`shacl_rs::srl` (`RuleSet::parse`, `srl::infer`), `shacl-rs infer --rules`
+in the CLI, and `RuleSet` with `inferRules` / `infer_rules` in the two
+binding packages. The owner asked for it on 2026-12-02.
 
-About 370 tests under `tests/sparql-rl/`, with their own root manifest
-(`manifest-sparql-rl.ttl`, not included from the main one). It is a
-Datalog-style text language (`RULE { } WHERE { }`) with syntax,
-well-formedness, stratification and evaluation tests. It needs its own parser.
-Only worth doing if full coverage of the reports page matters; ask first.
+A rule set is a document of its own. It has nothing to do with a shapes
+graph: `sh:rule` and `Shapes` are M6, and the two do not call each other.
 
-## 8. Last: M8, Dynamic SHACL
+**Tests.** All 367 tests of `tests/sparql-rl/manifest-sparql-rl.ttl` pass.
+The manifests define 369: `eval-bnodes-04` is commented out, and
+`eval2/eval-assign-01` is defined but not listed in `mf:entries`.
+`crates/shacl-rs/tests/srl.rs` covers what the suite leaves open, and the
+suite was checked against nine deliberate breakages of the engine, each of
+which made the tests one would expect fail.
 
-The owner decided on 2026-12-02 that this is done, and that it is done last:
-after M6 and, if M7 is taken up, after M7.
+How the test types are judged (the suite's README says what each tests):
+
+- A syntax, well-formedness or stratification test names a rule set. A
+  negative test passes if `RuleSet::parse` rejects it at exactly that stage
+  (`srl::ErrorKind`). A positive test passes if it is accepted, or rejected
+  at a later stage: a positive syntax test says nothing about
+  well-formedness. Rejected at an earlier stage, it fails.
+- An evaluation test passes if the inference graph is isomorphic to the
+  graph at `mf:result`, with `compare::compare_triples` from M6.
+- The tests are named by their IRI below `https://w3c.github.io/rdf-tests/`,
+  which the EARL report has to use; the id in the runner is
+  `sparql-rl/<folder>/<name>`. `run_srl_suite` runs them, `cargo test` and
+  `CONFORMANCE.md` show them after the main manifest, and `--srl-earl`
+  writes their report.
+
+How it is built, for whoever changes it:
+
+- **Where.** `srl/lexer.rs` (terminals), `srl/parser.rs` (the grammar),
+  `srl/ast.rs` (the abstract syntax), `srl/check.rs` (well-formedness,
+  dependencies, stratification), `srl/mod.rs` (the public types and the
+  evaluation loop), and `RuleQuery` in `sparql.rs` (a rule body as algebra).
+- **The parser** is hand-written, recursive descent, one function per
+  production or group of productions of `sparql-rl-grammar.bnf`. No parser
+  generator, and not `spargebra`'s parser: the syntax tests need the
+  grammar exactly, and the language is not a subset of SPARQL (`NOT`,
+  `SET`, `GROUP ... [ ]`, `:=`, `DATA`, literals as subjects). The lexer
+  turns the whole text into tokens first and takes the longest match, as
+  the grammar asks: `<<(` before `<<`, `-1` as one number, `123.` as a
+  number and a dot. That is why `?x +1` is an addition (the parser reads a
+  signed number after an operand as one), as in SPARQL.
+- **Abbreviations are expanded by the parser.** Collections, blank node
+  property lists, reified triples, annotations and paths become plain
+  triples in the abstract syntax, so everything after the parser sees a
+  head as a list of triple templates and a body as a list of rule elements,
+  which is how the specification is written. The three areas that write
+  triples (data, templates, patterns) share the parser functions and differ
+  by `Mode`. A path `:p/^:q` becomes a chain of triple patterns through
+  blank nodes.
+- **Blank nodes** are numbered per scope: all `DATA` blocks of a document
+  share one, each head has one, each body has one, and each group pattern
+  has its own labels, because a group pattern only sees the group keys. In
+  a body they become variables named `bnode.<n>`, which no variable of a
+  rule can be called. In a head each stands for a new blank node per
+  solution.
+- **The syntax is symmetric** (a literal or a triple term can be a
+  subject), RDF is not. `ast::Node` can hold such triples; a pattern with
+  one matches nothing, and a data triple or instantiated template that is
+  not an RDF triple is left out (`srl::instantiate`).
+- **Well-formedness** is the definition of the specification, as two sets
+  per sequence of elements: in scope and in use (`check::sequence`). Blank
+  nodes take no part in it.
+- **Dependencies** are found by unification of a triple pattern with a
+  triple template (`check::matches`), with the variables of the two kept
+  apart, an occurs check, and a blank node of a template as a constant that
+  only a variable of the pattern can match. A dependency is closed if the
+  pattern is in a `NOT` or `GROUP`, or the rule runs once; `WHERE GROUND`
+  rules and `NOT GROUND` patterns depend on nothing. Stratification is the
+  algorithm of the specification, which fails when a rule would have to be
+  higher than there are rules.
+- **Evaluation** turns each rule body into SPARQL algebra once per
+  evaluation (`RuleQuery::new`) and runs it as a query over the evaluation
+  graph. The elements are applied in order to the pattern built so far: a
+  triple pattern is a join, `FILTER` a filter, `NOT` a filter on
+  `NOT EXISTS`, `SET` an `Extend` under a filter on `BOUND`, which drops
+  the solutions where the expression is an error. `GROUND` wraps the triple
+  patterns in `GRAPH <urn:graph:base>`, the named graph that M6 added.
+- **`GROUP`** is `Lateral(pattern so far, Project(Filter(Group)))`. The
+  projection to the keys and the aggregation variables is what makes it
+  right: `spareval` gives the right side of a lateral join the solution of
+  the left side, and its projection passes on only the projected variables,
+  so the group pattern is evaluated with the keys in place and nothing
+  else, as the specification says. A plain join would be wrong where a key
+  has its value from outside the group pattern (`eval-group-11`, `-12`).
+  The filter on `BOUND` of the aggregation variables drops a group with an
+  error in an aggregation (`MIN` of nothing, `SUM` of a string).
+- **The head** is instantiated by the engine, not by a `CONSTRUCT`: the
+  query projects the variables of the head, and is `DISTINCT` unless the
+  head has a blank node, where equal solutions must stay apart.
+- **The loop** (`srl::infer`) is the one of the specification: `DATA`
+  triples first, then per layer the rules that run once, then the general
+  rules until none is pending. A general rule is pending again when a rule
+  it depends on, by the dependency graph, has inferred a triple. That is
+  safe because nothing else can change what its body matches; it means the
+  dependency analysis must not miss a dependency.
+- **`NOW()`** is replaced by the literal of `RuleScope` when the algebra is
+  built, as in M6.
+- **Errors.** `RuleSet::parse` returns `srl::Error` with the stage that
+  failed and, for syntax, line and column. `From<srl::Error> for Failure`
+  gives kind `rule`, or `unsupported` for `IMPORTS`, so the bindings need no
+  new kind. In the bindings a syntax error is a parse error with source
+  `rules`, like a syntax error in data or shapes.
+
+Left out on purpose:
+
+- `IMPORTS`. It is parsed, and a rule set with it is rejected as
+  unsupported, which is what the specification asks of a processor without
+  imports. The engine does no I/O; see section 9.
+- The `query` operation of the specification (matching a goal pattern
+  after inference). `infer` and a SPARQL engine do the same.
+- Functions called by an IRI other than the XSD casts: unsupported, and
+  only found when the rule set is evaluated, since a syntax test may use
+  any IRI.
+- Semi-naive evaluation; see section 9.
+- The `VERSION` label is read and ignored, whatever it says.
+- A check that a blank node label is not used in two parts of a body, which
+  the specification mentions as an expectation from SPARQL without making
+  it a rule.
+
+## 8. Next, and last: M8, Dynamic SHACL
+
+The owner decided on 2026-12-02 that this is done, and that it is done last.
+With M7 done, it is what is left.
 
 **What it is.** A dialect defined in the "Dynamic SHACL" section of the Node
 Expressions document (`vendor/data-shapes/shacl12-node-expr/`), optional for
@@ -470,9 +601,13 @@ Not tied to a milestone. Roughly by value.
 | LICENSE files | Blocked on the copyright holder decision (section 2). `wasm-pack` and `maturin` both warn about their absence. |
 | Continuous integration | None yet. Needs: native tests, clippy, fmt, `scripts/test-js.sh`, `scripts/test-python.sh`, with the submodule checked out. |
 | Publishing | crates.io name `shacl-rs` was free on 2026-12-01; `shacl` is taken. The npm package is named `shacl-rs-js` by `wasm-pack` (from the crate name) and would need renaming. PyPI name not checked. Wheels are abi3 (CPython 3.9+), built only for this machine so far. |
-| Smaller WebAssembly module | `wasm-opt` is switched off in `crates/shacl-rs-js/Cargo.toml` because `wasm-pack` could not download it here. The module is 5.1 MB (1.3 MB gzipped) without it; about 2.7 MB of that is SPARQL. Building the engine with `default-features = false` would give a Core-only module of 2.1 MB, if someone needs that. |
-| EARL report to the W3C | `cargo run -p shacl-rs-testsuite -- --earl <file>` writes it in the form the reports page reads. Submitting is a pull request to `w3c/data-shapes`; the owner's call. With 609 of 609 it is worth asking again. |
+| Smaller WebAssembly module | `wasm-opt` is switched off in `crates/shacl-rs-js/Cargo.toml` because `wasm-pack` could not download it here. The module is 5.2 MB (1.3 MB gzipped) without it; about 2.7 MB of that is SPARQL. Building the engine with `default-features = false` would give a Core-only module of 2.1 MB, if someone needs that. |
+| EARL report to the W3C | `cargo run -p shacl-rs-testsuite -- --earl <file>` writes it in the form the reports page reads, and `--srl-earl <file>` the one for SPARQL-RL, which goes into `shacl12-test-suite/reports/sparql-rl/` (one report is there, from another implementation, as a model). Submitting is a pull request to `w3c/data-shapes`; the owner's call. With 609 of 609 and 367 of 367 it is worth asking again. |
 | Faster rule execution | Evaluation is naive (section 6): about 4 s for the six RDFS rules of the suite on 90k triples, which infer 345k. Semi-naive evaluation needs the triples of the last iteration as a graph of their own that queries can join against; for triple rules and shape rules, re-executing only for focus nodes whose neighbourhood changed is the simpler win. Measure first. |
+| Faster SPARQL-RL | Also naive (section 7): a rule that is pending is run on the whole graph, and every run prepares its query again. About 6 s for the closure of a 300-step chain (45k triples, one step per iteration), about 2 s for four RDFS-style rules inferring 230k triples from 40k. Semi-naive evaluation is the same idea as above; the dependency graph is already there to say which patterns can match new triples. |
+| `IMPORTS` in SPARQL-RL | Rejected as unsupported. Like `owl:imports` below, it needs a resolver that the caller supplies; the CLI could resolve local files. The specification wants each rule set imported once and an error for one that cannot be read. |
+| SPARQL-RL cases for the bindings | The two scripts compare every W3C validate case with the native engine, but not the SPARQL-RL evaluation tests; the bindings have their own small tests of `inferRules` / `infer_rules`. Exporting the evaluation cases as `--cases` does for validation would close that. |
+| `<` next to an IRI-like run in SPARQL-RL | `FILTER(?a<?b&&?c>?d)` without spaces reads `<?b&&?c>` as an IRI, because the lexer takes the longest match without knowing the context. The grammar has that ambiguity; with a space after `<` there is none. A parser that asks the lexer for a token by context would remove it. |
 | The limits of rule execution | `Options::max_rule_iterations` is 1000 and `max_inferred_triples` one million by default, chosen without data. A chain of 1000 steps that a rule follows one step per iteration hits the first; a large closure hits the second. Raise the defaults if real use shows they are in the way. |
 | `sh:sourceRule` | Optional in the specification; see section 6. |
 | Rules in `Shapes::diagnostics` | A rule that cannot be executed is only reported when it is selected for execution. Listing rules needs `Diagnostic` to say whether it is about a shape or a rule, in the two bindings too. |
@@ -492,9 +627,14 @@ Not tied to a milestone. Roughly by value.
 
 ## 10. Known limitations of the current build
 
-- Core, SHACL-SPARQL, node expressions and inference rules. Custom targets
-  (`sh:target`) and entailment regimes other than the rules of the shapes
-  graph are a failure of kind `unsupported`.
+- Core, SHACL-SPARQL, node expressions, inference rules and SPARQL-RL. Custom
+  targets (`sh:target`) and entailment regimes other than the rules of the
+  shapes graph are a failure of kind `unsupported`.
+- SPARQL-RL: no `IMPORTS`, no functions called by an IRI except the XSD
+  casts, naive evaluation, and one limit, `max_inferred_triples`. A rule set
+  is not connected to a shapes graph: validation does not evaluate it, and
+  `sh:entailment` cannot name it. To validate what it infers, validate the
+  union of the data and the inference graph.
 - Rules: no rule processors, no `sh:sourceRule`, naive evaluation, and two
   limits that end the execution with a failure (section 9).
 - Without `sh:entailment` in the shapes graph, validation does not execute
@@ -503,8 +643,8 @@ Not tied to a milestone. Roughly by value.
   a Core parameter such as `sh:minInclusive` is ill-formed, not an
   expression.
 - A build without the `sparql` feature reports the `sparql:` functions,
-  `shnex:min`, `shnex:max`, `shnex:sum`, `shnex:orderBy`, SPARQL rules and
-  rule templates as unsupported.
+  `shnex:min`, `shnex:max`, `shnex:sum`, `shnex:orderBy`, SPARQL rules,
+  rule templates and the evaluation of SPARQL-RL rules as unsupported.
 - Queries see one graph, the data graph, as the default graph. The shapes
   graph cannot be queried, and the only named graph is `urn:graph:base` in
   the queries of rules.

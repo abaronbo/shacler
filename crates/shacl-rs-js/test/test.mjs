@@ -216,6 +216,66 @@ test("rule failures and limits are typed", () => {
   assert.ok(thrown(() => shacl.infer(GOOD, RULES, { maxRuleIterations: 0 })) instanceof TypeError);
 });
 
+const SRL = `PREFIX ex: <http://ex/>
+RULE { ?x ex:label ?name } WHERE { ?x ex:name ?name }
+RULE { ?x ex:addresses ?n } WHERE { ?x a ex:Person GROUP BY ?x { ?x ex:address ?a } [ ?n := COUNT(*) ] }
+RULE { [] ex:names ?x } WHERE { ?x ex:label ?name }`;
+
+test("a SPARQL-RL rule set infers triples", () => {
+  const inferred = shacl.inferRules(GOOD, SRL);
+  const integer = "http://www.w3.org/2001/XMLSchema#integer";
+  const count = {
+    subject: { type: "iri", value: "http://ex/a" },
+    predicate: { type: "iri", value: "http://ex/addresses" },
+    object: { type: "literal", value: "1", datatype: integer },
+  };
+  assert.equal(inferred.triples.length, 3);
+  assert.deepEqual(inferred.triples.find((t) => t.predicate.value === "http://ex/addresses"), count);
+  assert.equal(inferred.triples.filter((t) => t.subject.type === "bnode").length, 1);
+  // The Turtle uses the prefixes of the rule set.
+  assert.match(inferred.turtle, /ex:a ex:addresses 1 /);
+
+  // Parsed once, evaluated on N-Triples, with a base IRI for the rules.
+  const rules = new shacl.RuleSet(`RULE { ?s <kind> <Thing> } WHERE { ?s ?p ?o }`, { baseIri: "http://ex/" });
+  assert.equal(rules.size, 1);
+  const found = rules.infer(`<http://ex/b> <http://ex/p> "x" .`, { dataFormat: "ntriples" }).triples;
+  assert.equal(found.length, 1);
+  assert.equal(found[0].object.value, "http://ex/Thing");
+  rules.free();
+  assert.equal(shacl.inferRules(GOOD, "DATA { <s> <p> <o> }", { rulesBaseIri: "http://ex/" }).triples.length, 1);
+});
+
+test("SPARQL-RL errors are typed", () => {
+  const thrown = (fn) => {
+    try {
+      fn();
+    } catch (e) {
+      return e;
+    }
+    assert.fail("expected an error");
+  };
+  const syntax = thrown(() => new shacl.RuleSet("PREFIX ex: <http://ex/>\nRULE { ?s ex:p } WHERE { }"));
+  assert.equal(syntax.name, "ShaclParseError");
+  assert.equal(syntax.kind, "parse");
+  assert.equal(syntax.source, "rules");
+  assert.match(syntax.message, /line 2, column 16/);
+
+  const prefix = "PREFIX ex: <http://ex/> ";
+  const illFormed = thrown(() => shacl.inferRules(GOOD, `${prefix} RULE { ?s ex:p ?o } WHERE { ?s ex:q 1 }`));
+  assert.equal(illFormed.name, "ShaclFailure");
+  assert.equal(illFormed.kind, "rule");
+  const unstratified = `${prefix} RULE { ?s ex:p 1 } WHERE { ?s ex:q 1 NOT { ?s ex:p 1 } }`;
+  assert.equal(thrown(() => new shacl.RuleSet(unstratified)).kind, "rule");
+  assert.equal(thrown(() => new shacl.RuleSet(`${prefix} IMPORTS <http://ex/other>`)).kind, "unsupported");
+  const unknown = `${prefix} RULE { ?s ex:p ?x } WHERE { ?s ex:name ?n SET(?x := ex:f(?n)) }`;
+  assert.equal(thrown(() => shacl.inferRules(GOOD, unknown)).kind, "unsupported");
+
+  assert.equal(thrown(() => shacl.inferRules(GOOD, SRL, { maxInferredTriples: 2 })).kind, "resourceLimit");
+  assert.equal(thrown(() => shacl.inferRules("not turtle", SRL)).source, "data");
+  assert.ok(thrown(() => shacl.inferRules(GOOD, SRL, { maxInferredTriples: 0 })) instanceof TypeError);
+  assert.ok(thrown(() => new shacl.RuleSet(SRL, { baseIri: 1 })) instanceof TypeError);
+});
+
 // Blank-node labels are random per parse, so they are masked before
 // comparing, and results are compared as multisets.
 function canonical(report) {

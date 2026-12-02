@@ -4,9 +4,9 @@ A SHACL 1.2 engine in Rust, usable as a Rust library, a command-line tool, a
 WebAssembly package for JavaScript, and a Python package.
 
 It validates RDF 1.2 data graphs against SHACL shapes graphs and produces a
-validation report, and it executes the inference rules of a shapes graph and
-returns the triples they infer. The engine has no global state and does no
-I/O.
+validation report, and it executes inference rules and returns the triples
+they infer: the rules of a shapes graph, or rules written in the text
+language SPARQL-RL. The engine has no global state and does no I/O.
 
 ## Status
 
@@ -19,11 +19,12 @@ SHACL 1.2 is still a set of W3C Working Drafts, so this tracks a moving target.
 | Node expressions | Implemented: the function library (`shnex:` and `sparql:`), custom functions, `sh:expression` and `sh:nodeByExpression`. Passes all 284 node expression tests of the suite, 6 of them with a caveat about the way decimals are written (see [Node expressions](#node-expressions)). The optional "Dynamic SHACL" dialect is not implemented yet; it is the last item on the roadmap. |
 | Inference rules | Implemented: triple rules, SPARQL rules, SPARQL rule templates, conditions, layers, order, run-once rules, expected predicates, temporary triples, rule sets, and the rules entailment regimes for validation. Passes all 48 inference rule tests of the suite. See [Inference rules](#inference-rules). |
 | UI | Only the orderings that have tests: presentation order, role precedence and table columns. Passes the 4 ordering tests of the suite, which are still proposed. See [UI ordering](#ui-ordering). |
+| SPARQL-RL | Implemented: the rules language SPARQL 1.2 RL, `RULE { } WHERE { }`, with negation, assignment, grouping and aggregation, data blocks and matching of the base graph. Passes all 367 tests of its suite. `IMPORTS` is not resolved. See [SPARQL-RL](#sparql-rl). |
 
-That is all 609 tests of the suite's main manifest. What is not implemented:
-custom targets (`sh:target`), the optional "Dynamic SHACL" dialect, entailment
-regimes other than the rules of the shapes graph, and the SPARQL-RL text
-language for rules, which has a test suite of its own.
+That is all 609 tests of the suite's main manifest, and all 367 SPARQL-RL
+tests, which have a manifest of their own. What is not implemented: custom
+targets (`sh:target`), the optional "Dynamic SHACL" dialect, and entailment
+regimes other than the rules of the shapes graph.
 
 Shapes that use a part that is not implemented are reported as a failure
 ("unsupported feature"); they are never silently skipped.
@@ -47,6 +48,8 @@ shacl-rs infer --data examples/family.ttl             # inference rules
 shacl-rs infer --data data.ttl --shapes rules.ttl --format ntriples
 shacl-rs infer --data data.ttl --shapes rules.ttl --rule-set http://example.com/MyRules
 shacl-rs infer --data data.ttl --shapes rules.ttl --with-data > entailed.ttl
+
+shacl-rs infer --data examples/exposure.ttl --rules examples/exposure.srl   # SPARQL-RL
 ```
 
 Input is Turtle 1.2 (`.ttl`) or N-Triples 1.2 (`.nt`). Without `--shapes`, the
@@ -57,6 +60,10 @@ that are still reported but do not make the data non-conforming.
 or N-Triples; with `--with-data`, the data graph is printed with them.
 `--rule-set` can be repeated. `validate` executes rules as well if the shapes
 graph asks for it with `sh:entailment`, as `examples/family.ttl` does.
+
+With `--rules`, `infer` evaluates a SPARQL-RL rule set instead of the rules of
+a shapes graph. `--shapes` and `--rule-set` do not go with it. The Turtle it
+prints uses the prefixes that the rule set declares.
 
 Exit status of `validate`: `0` the data conforms, `1` it does not, `2`
 validation could not be carried out (unreadable input, an ill-formed shape, an
@@ -109,6 +116,20 @@ let inferred = infer(&data, &shapes, &Options::default(), &[rule_set_iri])?;
 println!("{}", io::to_turtle(&inferred, &[("ex", "http://example.com/")]));
 ```
 
+A SPARQL-RL rule set is parsed once and evaluated on any number of graphs:
+
+```rust
+use shacl_rs::srl::{self, RuleSet};
+
+let rules = RuleSet::parse(rules_text, None)?;   // the second argument is a base IRI
+let inferred = srl::infer(&data, &rules, &Options::default())?;
+println!("{}", io::to_turtle(&inferred, &[]));
+```
+
+`RuleSet::parse` returns an `srl::Error` that says whether the text has a
+syntax error (with line and column), a rule is not well-formed, or the rules
+cannot be stratified.
+
 The orderings of SHACL UI are functions of the shapes graph in the module
 `shacl_rs::ui`: `presentation_order`, `role_precedence` and `table_columns`.
 
@@ -135,11 +156,15 @@ shapes.validate(dataTurtle, { allowSeverity: ["warning"] });
 const inferred = infer(dataTurtle, shapesTurtle);   // or shapes.infer(dataTurtle)
 inferred.triples[0].subject.value;     // { subject, predicate, object } terms
 inferred.turtle;                       // the inferred triples as Turtle
+
+inferRules(dataTurtle, rulesText);     // SPARQL-RL; the same kind of result
+const rules = new RuleSet(rulesText);  // parse once
+rules.infer(dataTurtle);
 ```
 
 Errors are thrown as `ShaclParseError` (bad input text) or `ShaclFailure`
 (validation or the rules could not be carried out), each with a `kind`. The
-module is about 5.1 MB, 1.3 MB gzipped; a little over half of that is the
+module is about 5.2 MB, 1.3 MB gzipped; a little over half of that is the
 SPARQL engine.
 
 ## Python
@@ -162,6 +187,10 @@ shapes.validate(data_turtle, allow_severity=["warning"])
 inferred = shacl_rs.infer(data_turtle, shapes_turtle)   # or shapes.infer(data_turtle)
 inferred["triples"][0]["subject"]["value"]
 inferred["turtle"]
+
+shacl_rs.infer_rules(data_turtle, rules_text)   # SPARQL-RL; the same kind of result
+rules = shacl_rs.RuleSet(rules_text)            # parse once
+rules.infer(data_turtle)
 ```
 
 Errors are raised as `shacl_rs.ParseError` (a `ValueError`) or
@@ -196,7 +225,9 @@ the SPARQL crates `spargebra` and `spareval`. Node expressions are compiled in
 `compile/expr.rs` and evaluated in `validate/expr.rs`; rules are compiled in
 `compile/rules.rs` and executed in `validate/rules.rs`, which runs them over a
 copy of the data graph that grows with what is inferred. `ui.rs` holds the
-orderings of SHACL UI.
+orderings of SHACL UI. `srl/` is SPARQL-RL: a lexer and a parser of its own,
+the checks on rule sets, and the evaluation, which hands each rule body to
+the SPARQL engine as query algebra.
 
 ## Development
 
@@ -204,8 +235,10 @@ orderings of SHACL UI.
 git submodule update --init          # fetch the W3C test suite
 cargo test --workspace               # unit tests, engine tests, the W3C suite
 cargo test -p shacl-rs-testsuite --test w3c -- core/node    # one folder
+cargo test -p shacl-rs-testsuite --test w3c -- sparql-rl/   # the SPARQL-RL tests
 cargo run -p shacl-rs-testsuite -- --failures               # explain failing tests
 cargo run -p shacl-rs-testsuite -- --conformance CONFORMANCE.md --earl earl.ttl
+cargo run -p shacl-rs-testsuite -- --srl-earl sparql-rl-earl.ttl
 scripts/test-js.sh                   # needs wasm-pack and node
 scripts/test-python.sh               # needs python 3.9+ (uses uv if present)
 ```
@@ -291,10 +324,80 @@ produce that the data graph does not have. The data graph is never changed.
   graph; there is no incremental evaluation. On a laptop, the six RDFS rules
   of the W3C suite infer 345,000 triples from 90,000 in about four seconds.
 - **Not implemented.** Recording which rule produced a triple
-  (`sh:sourceRule`, optional), rule processors, and the SPARQL-RL text
-  language.
+  (`sh:sourceRule`, optional) and rule processors. Rules written in
+  SPARQL-RL are not part of a shapes graph; see [SPARQL-RL](#sparql-rl).
 - **Without SPARQL.** A build without the `sparql` feature executes triple
   rules, and reports SPARQL rules and rule templates as unsupported.
+
+## SPARQL-RL
+
+SPARQL 1.2 RL is a text language for rules, a W3C draft of the same working
+group as SHACL 1.2. A rule set is a document of its own, not part of a shapes
+graph. `examples/exposure.srl` shows the constructs below on the data in
+`examples/exposure.ttl`.
+
+```
+PREFIX : <http://example.com/>
+
+RULE { ?x :exposedTo ?v } WHERE { ?x :hasVulnerability ?v }
+RULE { ?x :exposedTo ?v } WHERE { ?x :dependsOn ?y . ?y :exposedTo ?v }
+RULE { ?x :status :safeToDeploy }
+WHERE { ?x a :Component . NOT { ?x :exposedTo ?v } }
+```
+
+- **Rules.** The head is a template of triples, the body a sequence of
+  elements that are evaluated in the order they are written: triple
+  patterns, `FILTER`, `NOT { }` (no match for a pattern), `SET(?v := ...)`
+  (a new variable), and `GROUP BY ?k { } [ ?n := COUNT(*) ]` (grouping with
+  `COUNT`, `MIN`, `MAX` and `SUM`). Expressions are those of SPARQL, without
+  `BOUND`, `COALESCE`, `RAND` and the hash functions. Paths are sequences
+  and inverses only (`:p/^:q`); recursion does what `*` and `+` do in SPARQL.
+- **Triples.** Everything Turtle 1.2 and SPARQL 1.2 can write: collections,
+  blank node property lists, triple terms, reified triples and annotations,
+  in data blocks, heads and bodies. A blank node in a body is a variable, and
+  a blank node in a head is a new node for every solution.
+- **Data blocks.** The triples of `DATA { }` are part of what is inferred and
+  are there for the rules to match.
+- **The base graph.** `NOT GROUND { }` matches a pattern against the data
+  graph as it was given, without the data blocks and without what has been
+  inferred, and `WHERE GROUND { }` does so for a whole body. That is how a
+  rule fills in a default without reacting to its own output.
+- **What a rule set has to satisfy.** Every rule has to be well-formed: a
+  variable has a value before an expression or the head uses it, and a
+  variable is not set twice, including across `NOT` and `GROUP`. And the
+  rules have to have a stratification: a rule must not depend on itself
+  through a `NOT`, a `GROUP`, or a rule that runs once. `RuleSet::parse`
+  checks both and says which one failed.
+- **Evaluation.** The rules are evaluated layer by layer of a
+  stratification, so that a rule with `NOT` or `GROUP` only runs when the
+  rules it depends on are complete. In a layer, the rules that run once come
+  first: those with `SET` or `GROUP`, a blank node in the head, or a variable
+  inside a triple term of the head. The other rules then run until they
+  infer nothing new; a rule is run again only when a rule it depends on has
+  inferred something.
+- **The result** is the inference graph: the triples of the data blocks and
+  those the rules produce, without the triples that are in the data graph.
+  A triple that is not an RDF triple is left out: the syntax allows a
+  literal as a subject, and a variable can have any term as its value.
+- **`NOW()`** has the same value in every rule of one evaluation. `BNODE()`,
+  `UUID()` and `STRUUID()` give a new value for every call.
+- **Functions called by an IRI** are the casts to XSD datatypes, such as
+  `xsd:integer(?x)`. Any other is an unsupported feature, reported when the
+  rule set is evaluated.
+- **`IMPORTS`** is parsed, but a rule set that has it is an unsupported
+  feature: the engine does no I/O and so does not fetch rule sets. The
+  specification leaves support for it optional and asks for an error.
+- **Limits.** `Options::max_inferred_triples` (one million by default) ends
+  the evaluation with a failure. `Options::max_rule_iterations` does not
+  apply: only the rules that run once can create new terms, so the others
+  come to an end by themselves.
+- **Speed.** Evaluation is naive: a rule that is run again is run on the
+  whole graph. On a laptop, the closure of a chain of 300 steps (45,000
+  triples) takes about six seconds, which is the unfavourable case; four
+  RDFS-style rules that infer 230,000 triples from 40,000 take about two.
+- **Without SPARQL.** Rule bodies are evaluated on the SPARQL engine. A build
+  without the `sparql` feature still parses and checks rule sets and infers
+  their data blocks, and reports the evaluation of a rule as unsupported.
 
 ## UI ordering
 

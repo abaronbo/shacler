@@ -1,0 +1,26 @@
+# SPARQL-RL rules: which components are exposed to a vulnerability through
+# what they depend on, and what follows from that.
+#
+#   shacl-rs infer --data examples/exposure.ttl --rules examples/exposure.srl
+
+PREFIX :    <http://example.com/>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+
+# A component is exposed to its own vulnerabilities, and to those of
+# everything it depends on, however long the chain.
+RULE { ?x :exposedTo ?v } WHERE { ?x :hasVulnerability ?v }
+RULE { ?x :exposedTo ?v } WHERE { ?x :dependsOn ?y . ?y :exposedTo ?v }
+
+RULE { ?x :status :criticallyExposed }
+WHERE { ?x :exposedTo ?v . ?v :severity ?s . FILTER(?s >= 9.0) }
+
+# These rules need the rules above to be complete first: one tests that a
+# status is absent, one counts, one creates a blank node per component.
+RULE { ?x :status :safeToDeploy }
+WHERE { ?x rdf:type :Component . NOT { ?x :status :criticallyExposed } }
+
+RULE { ?x :vulnerabilityCount ?n }
+WHERE { ?x rdf:type :Component . GROUP BY ?x { ?x :exposedTo ?v } [ ?n := COUNT(*) ] }
+
+RULE { [] rdf:type :Notification ; :concerns ?x }
+WHERE { ?x :status :criticallyExposed }

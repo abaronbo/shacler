@@ -1,5 +1,6 @@
 //! `shacl-rs`: validate RDF data against SHACL 1.2 shapes from the command
-//! line, or execute the inference rules of a shapes graph.
+//! line, or execute inference rules: those of a shapes graph, or a
+//! SPARQL-RL rule set.
 //!
 //! Exit status of `validate`: 0 if the data conforms, 1 if it does not, 2 if
 //! validation could not be carried out (unreadable input, or a SHACL
@@ -12,6 +13,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use shacl_rs::message::{display_iri, display_term};
 use shacl_rs::rdf::named;
+use shacl_rs::srl::RuleSet;
 use shacl_rs::vocab::sh;
 use shacl_rs::{Graph, NamedNode, Options, Shapes, Term, ValidationReport, ValidationResult, io};
 
@@ -29,8 +31,11 @@ enum Command {
     /// Exits with 0 if the data conforms, 1 if it does not, and 2 if
     /// validation could not be carried out.
     Validate(ValidateArgs),
-    /// Execute the inference rules of a shapes graph on a data graph and
-    /// print the triples they infer.
+    /// Execute inference rules on a data graph and print the triples they
+    /// infer.
+    ///
+    /// The rules are those of a shapes graph (--shapes, or the data file
+    /// itself), or a SPARQL-RL rule set (--rules).
     ///
     /// Exits with 0 if the rules were executed and 2 if they could not be.
     Infer(InferArgs),
@@ -80,6 +85,11 @@ struct InferArgs {
     /// that hold both.
     #[arg(short, long, value_name = "FILE")]
     shapes: Option<PathBuf>,
+
+    /// A SPARQL-RL rule set (a .srl file) to evaluate, instead of the rules
+    /// of a shapes graph.
+    #[arg(short, long, value_name = "FILE", conflicts_with_all = ["shapes", "rule_set"])]
+    rules: Option<PathBuf>,
 
     /// A rule set (sh:RuleSet) whose rules are executed, with the rules of
     /// the rule sets it includes. Can be given several times. Without it,
@@ -207,21 +217,39 @@ fn load(data: &FilePath, shapes: Option<&PathBuf>) -> Result<(Graph, Shapes), St
 
 /// Executes the rules and prints the inferred triples.
 fn infer(args: &InferArgs) -> Result<(), String> {
-    let (data, shapes) = load(&args.data, args.shapes.as_ref())?;
-    let rule_sets = args
-        .rule_set
-        .iter()
-        .map(|iri| NamedNode::new(iri).map_err(|e| format!("--rule-set {iri}: {e}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    let inferred = shacl_rs::infer(&data, &shapes, &args.engine.options(), &rule_sets)
-        .map_err(|f| f.to_string())?;
+    // The prefixes of a SPARQL-RL document are used for the output.
+    let mut prefixes: Vec<(String, String)> = Vec::new();
+    let (data, inferred) = if let Some(path) = &args.rules {
+        let data = read_graph(&args.data)?;
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let rules = RuleSet::parse(&text, base_iri(path).as_deref())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        prefixes = rules.prefixes().to_vec();
+        let inferred = shacl_rs::srl::infer(&data, &rules, &args.engine.options())
+            .map_err(|f| f.to_string())?;
+        (data, inferred)
+    } else {
+        let (data, shapes) = load(&args.data, args.shapes.as_ref())?;
+        let rule_sets = args
+            .rule_set
+            .iter()
+            .map(|iri| NamedNode::new(iri).map_err(|e| format!("--rule-set {iri}: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let inferred = shacl_rs::infer(&data, &shapes, &args.engine.options(), &rule_sets)
+            .map_err(|f| f.to_string())?;
+        (data, inferred)
+    };
     let graph: Graph = if args.with_data {
         data.triples().chain(inferred.triples()).collect()
     } else {
         inferred
     };
+    let prefixes: Vec<(&str, &str)> = prefixes
+        .iter()
+        .map(|(prefix, namespace)| (prefix.as_str(), namespace.as_str()))
+        .collect();
     match args.format {
-        GraphFormat::Turtle => print!("{}", io::to_turtle(&graph, &[])),
+        GraphFormat::Turtle => print!("{}", io::to_turtle(&graph, &prefixes)),
         GraphFormat::Ntriples => print!("{}", io::to_ntriples(&graph)),
     }
     Ok(())

@@ -36,6 +36,23 @@ impl RuleScope {
     }
 }
 
+/// The body of a SPARQL-RL rule as a query. Never constructed in this build.
+#[derive(Clone, Debug)]
+pub(crate) struct RuleQuery(());
+
+impl RuleQuery {
+    pub fn new(_rule: &crate::srl::ast::Rule, _scope: &RuleScope) -> Result<Self, QueryError> {
+        Err(QueryError {
+            message: MESSAGE.to_owned(),
+            unsupported: true,
+        })
+    }
+
+    pub fn solutions(&self, _engine: &Engine, _data: &Graph) -> Result<Vec<Solution>, String> {
+        Err(MESSAGE.to_owned())
+    }
+}
+
 /// Runs queries. In this build, every query fails.
 pub(crate) struct Engine(());
 

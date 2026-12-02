@@ -1,6 +1,6 @@
 //! RDF terms and the in-memory graph the engine works on.
 //!
-//! This is the only module that names `oxrdf`. Everything else imports terms
+//! This is the only module that names `oxrdf` and `oxiri`. Everything else imports terms
 //! and [`Graph`] from here, takes predicates as plain IRI strings, and never
 //! sees oxrdf's borrowed `*Ref` types. That keeps the planned oxrdf 0.6
 //! upgrade (which removes those types) local to this file. For the same
@@ -226,6 +226,56 @@ pub fn is_iri(term: &Term, iri: &str) -> bool {
 /// Builds an IRI term from a constant known to be a valid IRI.
 pub fn named(iri: &str) -> NamedNode {
     NamedNode::new_unchecked(iri)
+}
+
+/// The IRI that relative IRI references of a document are resolved against.
+#[derive(Clone, Debug)]
+pub(crate) struct BaseIri(oxiri::Iri<String>);
+
+impl BaseIri {
+    /// A base IRI, which has to be absolute.
+    pub fn new(iri: &str) -> Result<Self, String> {
+        oxiri::Iri::parse(iri.to_owned())
+            .map(Self)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The IRI that `reference` stands for.
+    pub fn resolve(&self, reference: &str) -> Result<NamedNode, String> {
+        self.0
+            .resolve(reference)
+            .map(|iri| NamedNode::new_unchecked(iri.into_inner()))
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// An IRI term from text that has to be an absolute IRI.
+pub(crate) fn absolute_iri(iri: &str) -> Result<NamedNode, String> {
+    NamedNode::new(iri).map_err(|e| e.to_string())
+}
+
+/// A literal with a language tag and, if given, a base direction (`ltr` or
+/// `rtl`).
+pub(crate) fn language_literal(
+    value: String,
+    language: &str,
+    direction: Option<&str>,
+) -> Result<Literal, String> {
+    let direction = match direction {
+        None => {
+            return Literal::new_language_tagged_literal(value, language)
+                .map_err(|e| e.to_string());
+        }
+        Some("ltr") => BaseDirection::Ltr,
+        Some("rtl") => BaseDirection::Rtl,
+        Some(other) => {
+            return Err(format!(
+                "the base direction of a literal is ltr or rtl, not {other}"
+            ));
+        }
+    };
+    Literal::new_directional_language_tagged_literal(value, language, direction)
+        .map_err(|e| e.to_string())
 }
 
 /// An insertion-ordered set of terms.

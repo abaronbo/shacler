@@ -186,6 +186,41 @@ fn without_the_sparql_feature_only_triple_rules_run() {
     assert_eq!(both.len(), 1);
 }
 
+/// Built without the `sparql` feature, a SPARQL-RL rule set is still
+/// parsed and checked, and its data blocks are still inferred; evaluating a
+/// rule is something this build cannot do.
+#[cfg(not(feature = "sparql"))]
+#[test]
+fn without_the_sparql_feature_sparql_rl_rules_are_not_evaluated() {
+    use shacl_rs::srl::{ErrorKind, RuleSet, infer};
+    let prefix = "PREFIX ex: <http://ex/> ";
+    let parse = |document: &str| RuleSet::parse(&format!("{prefix}{document}"), None);
+    assert_eq!(
+        parse("RULE { ?s ex:p } WHERE { }").unwrap_err().kind(),
+        ErrorKind::Syntax
+    );
+    assert_eq!(
+        parse("RULE { ?s ex:p ?o } WHERE { ?s ex:q 1 }")
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotWellFormed
+    );
+    assert_eq!(
+        parse("RULE { ?s ex:p 1 } WHERE { ?s ex:q 1 NOT { ?s ex:p 1 } }")
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotStratified
+    );
+
+    let data = graph("ex:a ex:q 1 .");
+    let only_data = parse("DATA { ex:b ex:q 2 }").unwrap();
+    let inferred = infer(&data, &only_data, &Options::default()).unwrap();
+    assert_eq!(inferred.len(), 1);
+    let rules = parse("DATA { ex:b ex:q 2 } RULE { ?s ex:p 1 } WHERE { ?s ex:q 1 }").unwrap();
+    let failure = infer(&data, &rules, &Options::default()).unwrap_err();
+    assert_eq!(failure.kind(), FailureKind::Unsupported, "{failure}");
+}
+
 #[test]
 fn a_blank_node_that_is_no_node_expression_is_ill_formed() {
     for feature in [

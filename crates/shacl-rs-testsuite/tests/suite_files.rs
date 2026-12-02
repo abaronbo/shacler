@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use shacl_rs::rdf::is_iri;
 use shacl_rs_testsuite::compare;
-use shacl_rs_testsuite::manifest::{BASE, Loader, mf, parse_file, sht};
+use shacl_rs_testsuite::manifest::{BASE, Loader, SRL_MANIFEST, mf, parse_file, sht, srlt};
 use shacl_rs_testsuite::suite_root;
 
 fn turtle_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -69,4 +69,39 @@ fn expected_reports_are_isomorphic_to_renamed_copies() {
     }
     assert!(checked > 250, "only {checked} expected reports found");
     assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+/// The SPARQL-RL tests are loaded from a manifest of their own. Every one of
+/// them has a type the runner knows and names a rule set that is there.
+#[test]
+fn the_sparql_rl_manifest_lists_its_tests() {
+    let mut loader = Loader::new(suite_root());
+    let tests = loader.tests(SRL_MANIFEST).unwrap();
+    assert!(tests.len() > 360, "only {} tests found", tests.len());
+    let mut ids = std::collections::HashSet::new();
+    for test in &tests {
+        assert!(test.id.starts_with("sparql-rl/"), "{}", test.id);
+        assert!(ids.insert(&test.id), "{} is listed twice", test.id);
+        let action = test.graph.object(&test.node, mf::ACTION).unwrap();
+        let rule_set = match test.kind.as_str() {
+            srlt::EVAL => {
+                assert!(test.graph.object(&test.node, mf::RESULT).is_some());
+                assert!(test.graph.object(&action, srlt::DATA).is_some());
+                test.graph.object(&action, srlt::RULESET).unwrap()
+            }
+            srlt::POSITIVE_SYNTAX
+            | srlt::NEGATIVE_SYNTAX
+            | srlt::POSITIVE_WELL_FORMEDNESS
+            | srlt::NEGATIVE_WELL_FORMEDNESS
+            | srlt::POSITIVE_STRATIFICATION
+            | srlt::NEGATIVE_STRATIFICATION => action,
+            other => panic!("{}: unknown test type <{other}>", test.id),
+        };
+        let shacl_rs::Term::NamedNode(rule_set) = rule_set else {
+            panic!("{}: the rule set is not an IRI", test.id);
+        };
+        loader
+            .text(rule_set.as_str())
+            .unwrap_or_else(|e| panic!("{}: {e}", test.id));
+    }
 }

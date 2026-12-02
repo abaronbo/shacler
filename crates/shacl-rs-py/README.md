@@ -30,4 +30,17 @@ for triple in inferred["triples"]:
 print(inferred["turtle"])
 ```
 
+Rules written in SPARQL-RL are evaluated with `infer_rules`, which returns the
+same kind of result:
+
+```python
+rules = """PREFIX : <http://example.com/>
+RULE { ?x :ancestor ?y } WHERE { ?x :parent ?y }
+RULE { ?x :ancestor ?z } WHERE { ?x :parent ?y . ?y :ancestor ?z }"""
+inferred = shacl_rs.infer_rules(data_turtle, rules)
+
+rule_set = shacl_rs.RuleSet(rules)      # parse once
+inferred = rule_set.infer(data_turtle)
+```
+
 Build and test from the repository root with `scripts/test-python.sh`.

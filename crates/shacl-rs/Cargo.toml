@@ -20,6 +20,7 @@ sparql = ["dep:spargebra", "dep:spareval"]
 oxrdf.workspace = true
 oxttl.workspace = true
 oxsdatatypes.workspace = true
+oxiri.workspace = true
 regex.workspace = true
 thiserror.workspace = true
 spargebra = { workspace = true, optional = true }

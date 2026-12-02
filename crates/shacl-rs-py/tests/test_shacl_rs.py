@@ -60,6 +60,12 @@ def canonical(report):
     }
 
 
+SRL = """PREFIX ex: <http://ex/>
+RULE { ?x ex:label ?name } WHERE { ?x ex:name ?name }
+RULE { ?x ex:addresses ?n } WHERE { ?x a ex:Person GROUP BY ?x { ?x ex:address ?a } [ ?n := COUNT(*) ] }
+RULE { [] ex:names ?x } WHERE { ?x ex:label ?name }"""
+
+
 class Api(unittest.TestCase):
     def test_report(self):
         good = shacl_rs.validate(GOOD, SHAPES)
@@ -231,6 +237,61 @@ ex:CityRule sh:message "No city on {$this}" ;
             shacl_rs.infer(GOOD, RULES, max_rule_iterations=0)
         with self.assertRaises(TypeError):
             shacl_rs.infer(GOOD, 42)
+
+    def test_sparql_rl(self):
+        inferred = shacl_rs.infer_rules(GOOD, SRL)
+        count = {
+            "subject": {"type": "iri", "value": "http://ex/a"},
+            "predicate": {"type": "iri", "value": "http://ex/addresses"},
+            "object": {
+                "type": "literal",
+                "value": "1",
+                "datatype": "http://www.w3.org/2001/XMLSchema#integer",
+            },
+        }
+        self.assertEqual(len(inferred["triples"]), 3)
+        self.assertIn(count, inferred["triples"])
+        self.assertEqual(len([t for t in inferred["triples"] if t["subject"]["type"] == "bnode"]), 1)
+        # The Turtle uses the prefixes of the rule set.
+        self.assertIn("ex:a ex:addresses 1 ", inferred["turtle"])
+
+        # Parsed once, evaluated on N-Triples, with a base IRI for the rules.
+        rules = shacl_rs.RuleSet("RULE { ?s <kind> <Thing> } WHERE { ?s ?p ?o }", base_iri="http://ex/")
+        self.assertEqual(len(rules), 1)
+        self.assertEqual(repr(rules), "<shacl_rs.RuleSet: 1 rules>")
+        found = rules.infer('<http://ex/b> <http://ex/p> "x" .', data_format="ntriples")["triples"]
+        self.assertEqual([t["object"]["value"] for t in found], ["http://ex/Thing"])
+        self.assertEqual(shacl_rs.infer_rules(GOOD, rules)["triples"][0]["predicate"]["value"], "http://ex/kind")
+        data_block = shacl_rs.infer_rules(GOOD, "DATA { <s> <p> <o> }", rules_base_iri="http://ex/")
+        self.assertEqual(len(data_block["triples"]), 1)
+
+    def test_sparql_rl_errors(self):
+        with self.assertRaises(shacl_rs.ParseError) as caught:
+            shacl_rs.RuleSet("PREFIX ex: <http://ex/>\nRULE { ?s ex:p } WHERE { }")
+        self.assertEqual(caught.exception.source, "rules")
+        self.assertIn("line 2, column 16", str(caught.exception))
+
+        prefix = "PREFIX ex: <http://ex/> "
+        for document, kind in (
+            (prefix + "RULE { ?s ex:p ?o } WHERE { ?s ex:q 1 }", "rule"),
+            (prefix + "RULE { ?s ex:p 1 } WHERE { ?s ex:q 1 NOT { ?s ex:p 1 } }", "rule"),
+            (prefix + "IMPORTS <http://ex/other>", "unsupported"),
+            (prefix + "RULE { ?s ex:p ?x } WHERE { ?s ex:name ?n SET(?x := ex:f(?n)) }", "unsupported"),
+        ):
+            with self.assertRaises(shacl_rs.ShaclFailure) as caught:
+                shacl_rs.infer_rules(GOOD, document)
+            self.assertEqual(caught.exception.kind, kind, document)
+
+        with self.assertRaises(shacl_rs.ShaclFailure) as caught:
+            shacl_rs.infer_rules(GOOD, SRL, max_inferred_triples=2)
+        self.assertEqual(caught.exception.kind, "resourceLimit")
+        with self.assertRaises(shacl_rs.ParseError) as caught:
+            shacl_rs.infer_rules("not turtle", SRL)
+        self.assertEqual(caught.exception.source, "data")
+        with self.assertRaises(ValueError):
+            shacl_rs.infer_rules(GOOD, SRL, max_inferred_triples=0)
+        with self.assertRaises(TypeError):
+            shacl_rs.infer_rules(GOOD, 42)
 
     def test_threads(self):
         # Validation releases the GIL and shares compiled shapes between threads.

@@ -222,3 +222,68 @@ fn infer_takes_rule_sets_and_reports_failures() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("resource limit"));
 }
+
+#[test]
+fn infer_evaluates_a_sparql_rl_rule_set() {
+    let example = |file: &str| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(file)
+    };
+    let (data, rules) = (example("exposure.ttl"), example("exposure.srl"));
+    let (data, rules) = (data.to_str().unwrap(), rules.to_str().unwrap());
+    let output = run(&[
+        "infer", "--data", data, "--rules", rules, "--format", "ntriples",
+    ]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 19, "{text}");
+    for expected in [
+        // Recursion, negation, a count, and a blank node per solution.
+        "<http://example.com/frontend> <http://example.com/exposedTo> <http://example.com/vuln1> .",
+        "<http://example.com/logger> <http://example.com/status> <http://example.com/safeToDeploy> .",
+        "<http://example.com/app> <http://example.com/vulnerabilityCount> \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> .",
+        "<http://example.com/concerns> <http://example.com/frontend> .",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+
+    // As Turtle the output uses the prefixes of the rule set.
+    let output = run(&["infer", "--data", data, "--rules", rules]);
+    let text = stdout(&output);
+    assert!(text.contains(":logger :status :safeToDeploy ."), "{text}");
+    assert_eq!(shacl_rs::io::parse_turtle(&text, None).unwrap().len(), 19);
+
+    // A rule set is not combined with a shapes graph.
+    let output = run(&["infer", "--data", data, "--rules", rules, "--shapes", data]);
+    assert_eq!(output.status.code(), Some(2));
+
+    // A document that is not a rule set says where, and exits with 2.
+    let broken = std::env::temp_dir().join(format!("shacl-rs-cli-{}.srl", std::process::id()));
+    std::fs::write(
+        &broken,
+        "PREFIX : <http://example.com/>\nRULE { ?x :p ?y } WHERE { ?x :q 1 }\n",
+    )
+    .unwrap();
+    let output = run(&["infer", "--data", data, "--rules", broken.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&broken);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).is_empty());
+    let message = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        message.contains("not well-formed") && message.contains("line 2") && message.contains("?y"),
+        "{message}"
+    );
+
+    let output = run(&[
+        "infer",
+        "--data",
+        data,
+        "--rules",
+        rules,
+        "--max-inferred-triples",
+        "5",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("resource limit"));
+}

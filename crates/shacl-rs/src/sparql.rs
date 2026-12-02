@@ -25,8 +25,9 @@ use spargebra::term::{
 };
 
 use crate::path::Path;
-use crate::rdf::query::skolem_iri;
+use crate::rdf::query::{BASE_GRAPH, skolem_iri};
 use crate::rdf::{Graph, Literal, NamedNode, NamedOrBlankNode, Term, Triple, named};
+use crate::srl::ast;
 use crate::vocab::xsd;
 
 /// True: this build can run SPARQL queries.
@@ -1510,6 +1511,389 @@ impl SparqlFunction {
             variables,
             handles_unbound,
         })
+    }
+}
+
+// SPARQL-RL: the body of a rule as a query.
+
+/// The body of a SPARQL-RL rule as a query whose solutions are the
+/// solution sequence of the body, restricted to the variables of the head.
+///
+/// The rule elements become algebra one after the other, each applied to
+/// the pattern built so far, which is how the specification evaluates them:
+/// a triple pattern is a join, `FILTER` a filter, `NOT` a filter on the
+/// absence of a pattern, `SET` an extension that drops the solutions where
+/// the expression is an error, and `GROUP` a grouping that is evaluated for
+/// each solution with only the group keys in place.
+#[derive(Clone, Debug)]
+pub(crate) struct RuleQuery {
+    query: spargebra::Query,
+}
+
+/// The variable that a blank node of a rule body stands for. No variable of
+/// a rule can have this name: a dot is not part of a variable name.
+fn blank_variable(id: usize) -> Variable {
+    Variable::new_unchecked(format!("bnode.{id}"))
+}
+
+fn rule_variable(name: &str) -> Variable {
+    Variable::new_unchecked(name)
+}
+
+fn node_pattern(node: &ast::Node) -> TermPattern {
+    match node {
+        ast::Node::Iri(iri) => TermPattern::NamedNode(iri.clone()),
+        ast::Node::Literal(literal) => TermPattern::Literal(literal.clone()),
+        ast::Node::Blank(id) => TermPattern::Variable(blank_variable(*id)),
+        ast::Node::Var(name) => TermPattern::Variable(rule_variable(name)),
+        ast::Node::Triple(triple) => TermPattern::Triple(Box::new(triple_pattern(triple))),
+    }
+}
+
+fn triple_pattern(triple: &ast::TripleNode) -> TriplePattern {
+    TriplePattern {
+        subject: node_pattern(&triple.subject),
+        predicate: match &triple.predicate {
+            ast::Node::Iri(iri) => NamedNodePattern::NamedNode(iri.clone()),
+            ast::Node::Var(name) => NamedNodePattern::Variable(rule_variable(name)),
+            ast::Node::Blank(id) => NamedNodePattern::Variable(blank_variable(*id)),
+            // The grammar has neither as a predicate; this one matches nothing.
+            ast::Node::Literal(_) | ast::Node::Triple(_) => {
+                NamedNodePattern::NamedNode(named(UNBOUND))
+            }
+        },
+        object: node_pattern(&triple.object),
+    }
+}
+
+/// What the translation of a rule needs to know throughout.
+struct RuleTranslation<'a> {
+    /// What `NOW()` is replaced by.
+    now: Option<&'a Literal>,
+}
+
+impl RuleTranslation<'_> {
+    fn expression(&self, expression: &ast::Expr) -> Result<Expression, QueryError> {
+        use Expression as E;
+        use ast::{Binary as O, BuiltIn as B};
+        let all = |list: &[ast::Expr]| -> Result<Vec<E>, QueryError> {
+            list.iter().map(|e| self.expression(e)).collect()
+        };
+        Ok(match expression {
+            ast::Expr::Iri(iri) => E::NamedNode(iri.clone()),
+            ast::Expr::Literal(literal) => E::Literal(literal.clone()),
+            ast::Expr::Var(name) => E::Variable(rule_variable(name)),
+            ast::Expr::In(negated, operand, list) => {
+                let within = E::In(Box::new(self.expression(operand)?), all(list)?);
+                if *negated {
+                    E::Not(Box::new(within))
+                } else {
+                    within
+                }
+            }
+            ast::Expr::Unary(operator, operand) => {
+                let operand = Box::new(self.expression(operand)?);
+                match operator {
+                    ast::Unary::Not => E::Not(operand),
+                    ast::Unary::Plus => E::UnaryPlus(operand),
+                    ast::Unary::Minus => E::UnaryMinus(operand),
+                }
+            }
+            ast::Expr::Binary(operator, left, right) => {
+                let left = Box::new(self.expression(left)?);
+                let right = Box::new(self.expression(right)?);
+                match operator {
+                    O::Or => E::Or(left, right),
+                    O::And => E::And(left, right),
+                    O::Equal => E::Equal(left, right),
+                    O::NotEqual => E::Not(Box::new(E::Equal(left, right))),
+                    O::Less => E::Less(left, right),
+                    O::Greater => E::Greater(left, right),
+                    O::LessOrEqual => E::LessOrEqual(left, right),
+                    O::GreaterOrEqual => E::GreaterOrEqual(left, right),
+                    O::Add => E::Add(left, right),
+                    O::Subtract => E::Subtract(left, right),
+                    O::Multiply => E::Multiply(left, right),
+                    O::Divide => E::Divide(left, right),
+                }
+            }
+            ast::Expr::Function(name, arguments) => {
+                if !CASTS.contains(&name.as_str()) {
+                    return Err(QueryError::unsupported(format!(
+                        "the function <{}> is not available: the functions that are called by an IRI are the casts to the XSD datatypes",
+                        name.as_str()
+                    )));
+                }
+                E::FunctionCall(Function::Custom(name.clone()), all(arguments)?)
+            }
+            ast::Expr::Call(function, arguments) => {
+                let arguments = all(arguments)?;
+                let function = match function {
+                    B::Now => match self.now {
+                        Some(now) => return Ok(E::Literal(now.clone())),
+                        None => Function::Now,
+                    },
+                    B::If => {
+                        let Ok([condition, then, otherwise]) = <[E; 3]>::try_from(arguments) else {
+                            return Err(QueryError::invalid("IF takes three arguments"));
+                        };
+                        return Ok(E::If(
+                            Box::new(condition),
+                            Box::new(then),
+                            Box::new(otherwise),
+                        ));
+                    }
+                    B::SameTerm => {
+                        let Ok([left, right]) = <[E; 2]>::try_from(arguments) else {
+                            return Err(QueryError::invalid("sameTerm takes two arguments"));
+                        };
+                        return Ok(E::SameTerm(Box::new(left), Box::new(right)));
+                    }
+                    B::Str => Function::Str,
+                    B::Lang => Function::Lang,
+                    B::LangMatches => Function::LangMatches,
+                    B::LangDir => Function::LangDir,
+                    B::Datatype => Function::Datatype,
+                    B::Iri => Function::Iri,
+                    B::BNode => Function::BNode,
+                    B::Abs => Function::Abs,
+                    B::Ceil => Function::Ceil,
+                    B::Floor => Function::Floor,
+                    B::Round => Function::Round,
+                    B::Concat => Function::Concat,
+                    B::SubStr => Function::SubStr,
+                    B::StrLen => Function::StrLen,
+                    B::Replace => Function::Replace,
+                    B::UCase => Function::UCase,
+                    B::LCase => Function::LCase,
+                    B::EncodeForUri => Function::EncodeForUri,
+                    B::Contains => Function::Contains,
+                    B::StrStarts => Function::StrStarts,
+                    B::StrEnds => Function::StrEnds,
+                    B::StrBefore => Function::StrBefore,
+                    B::StrAfter => Function::StrAfter,
+                    B::Year => Function::Year,
+                    B::Month => Function::Month,
+                    B::Day => Function::Day,
+                    B::Hours => Function::Hours,
+                    B::Minutes => Function::Minutes,
+                    B::Seconds => Function::Seconds,
+                    B::Timezone => Function::Timezone,
+                    B::Tz => Function::Tz,
+                    B::Uuid => Function::Uuid,
+                    B::StrUuid => Function::StrUuid,
+                    B::StrLang => Function::StrLang,
+                    B::StrLangDir => Function::StrLangDir,
+                    B::StrDt => Function::StrDt,
+                    B::IsIri => Function::IsIri,
+                    B::IsBlank => Function::IsBlank,
+                    B::IsLiteral => Function::IsLiteral,
+                    B::IsNumeric => Function::IsNumeric,
+                    B::HasLang => Function::HasLang,
+                    B::HasLangDir => Function::HasLangDir,
+                    B::Regex => Function::Regex,
+                    B::IsTriple => Function::IsTriple,
+                    B::Triple => Function::Triple,
+                    B::Subject => Function::Subject,
+                    B::Predicate => Function::Predicate,
+                    B::Object => Function::Object,
+                };
+                E::FunctionCall(function, arguments)
+            }
+        })
+    }
+
+    /// The pattern for a sequence of rule elements that is evaluated after
+    /// `current`. With `ground`, triple patterns match the base graph.
+    fn elements(
+        &self,
+        elements: &[ast::Element],
+        mut current: GraphPattern,
+        ground: bool,
+    ) -> Result<GraphPattern, QueryError> {
+        let empty = |pattern: &GraphPattern| matches!(pattern, GraphPattern::Bgp { patterns } if patterns.is_empty());
+        let mut pending: Vec<TriplePattern> = Vec::new();
+        // Joins the triple patterns read so far to the pattern.
+        let flush = |pending: &mut Vec<TriplePattern>, current: GraphPattern| {
+            if pending.is_empty() {
+                return current;
+            }
+            let mut matched = GraphPattern::Bgp {
+                patterns: std::mem::take(pending),
+            };
+            if ground {
+                matched = GraphPattern::Graph {
+                    name: NamedNodePattern::NamedNode(named(BASE_GRAPH)),
+                    inner: Box::new(matched),
+                };
+            }
+            if empty(&current) {
+                matched
+            } else {
+                GraphPattern::Join {
+                    left: Box::new(current),
+                    right: Box::new(matched),
+                }
+            }
+        };
+        for element in elements {
+            if let ast::Element::Triple(triple) = element {
+                pending.push(triple_pattern(triple));
+                continue;
+            }
+            current = flush(&mut pending, current);
+            current = match element {
+                ast::Element::Triple(_) => current,
+                ast::Element::Filter(expression) => GraphPattern::Filter {
+                    expr: self.expression(expression)?,
+                    inner: Box::new(current),
+                },
+                ast::Element::Not {
+                    ground: on_base,
+                    inner,
+                } => {
+                    let absent =
+                        self.elements(inner, GraphPattern::default(), ground || *on_base)?;
+                    GraphPattern::Filter {
+                        expr: Expression::Not(Box::new(Expression::Exists(Box::new(absent)))),
+                        inner: Box::new(current),
+                    }
+                }
+                ast::Element::Set {
+                    variable,
+                    expression,
+                } => {
+                    let variable = rule_variable(variable);
+                    // An error in the expression drops the solution.
+                    GraphPattern::Filter {
+                        expr: Expression::Bound(variable.clone()),
+                        inner: Box::new(GraphPattern::Extend {
+                            inner: Box::new(current),
+                            variable,
+                            expression: self.expression(expression)?,
+                        }),
+                    }
+                }
+                ast::Element::Group {
+                    keys,
+                    pattern,
+                    aggregates,
+                } => {
+                    let keys: Vec<Variable> = keys.iter().map(|key| rule_variable(key)).collect();
+                    let mut visible = keys.clone();
+                    let mut assigned = Vec::new();
+                    for (variable, aggregate) in aggregates {
+                        let variable = rule_variable(variable);
+                        visible.push(variable.clone());
+                        assigned.push((variable, aggregate_expression(aggregate)));
+                    }
+                    let mut grouped = GraphPattern::Group {
+                        inner: Box::new(self.elements(pattern, GraphPattern::default(), ground)?),
+                        variables: keys,
+                        aggregates: assigned.clone(),
+                    };
+                    // An error in an aggregation drops the group.
+                    let complete = assigned
+                        .iter()
+                        .map(|(variable, _)| Expression::Bound(variable.clone()))
+                        .reduce(|all, bound| Expression::And(Box::new(all), Box::new(bound)));
+                    if let Some(complete) = complete {
+                        grouped = GraphPattern::Filter {
+                            expr: complete,
+                            inner: Box::new(grouped),
+                        };
+                    }
+                    // The projection is what makes the group pattern see
+                    // the group keys of a solution and nothing else of it.
+                    GraphPattern::Lateral {
+                        left: Box::new(current),
+                        right: Box::new(GraphPattern::Project {
+                            inner: Box::new(grouped),
+                            variables: visible,
+                        }),
+                    }
+                }
+            };
+        }
+        Ok(flush(&mut pending, current))
+    }
+}
+
+fn aggregate_expression(aggregate: &ast::Aggregate) -> AggregateExpression {
+    let Some(argument) = &aggregate.argument else {
+        return AggregateExpression::CountSolutions {
+            distinct: aggregate.distinct,
+        };
+    };
+    AggregateExpression::FunctionCall {
+        name: match aggregate.name {
+            ast::AggregateName::Count => AggregateFunction::Count,
+            ast::AggregateName::Min => AggregateFunction::Min,
+            ast::AggregateName::Max => AggregateFunction::Max,
+            ast::AggregateName::Sum => AggregateFunction::Sum,
+        },
+        expr: Expression::Variable(rule_variable(argument)),
+        distinct: aggregate.distinct,
+    }
+}
+
+impl RuleQuery {
+    /// The query for the body of a rule. `scope` gives the value of `NOW()`.
+    pub fn new(rule: &ast::Rule, scope: &RuleScope) -> Result<Self, QueryError> {
+        let translation = RuleTranslation {
+            now: scope.now.as_ref(),
+        };
+        let body = translation.elements(&rule.body, GraphPattern::default(), rule.ground)?;
+        let mut variables: Vec<Variable> = Vec::new();
+        let mut fresh_nodes = false;
+        for template in &rule.head {
+            template.visit(&mut |node| match node {
+                ast::Node::Var(name) => {
+                    let variable = rule_variable(name);
+                    if !variables.contains(&variable) {
+                        variables.push(variable);
+                    }
+                }
+                _ => fresh_nodes = true,
+            });
+        }
+        let mut pattern = GraphPattern::Project {
+            inner: Box::new(body),
+            variables,
+        };
+        // Every solution gets its own blank nodes, so equal solutions only
+        // count as one where the head has no blank node.
+        if !fresh_nodes {
+            pattern = GraphPattern::Distinct {
+                inner: Box::new(pattern),
+            };
+        }
+        Ok(Self {
+            query: spargebra::Query::Select {
+                dataset: None,
+                pattern,
+                base_iri: None,
+            },
+        })
+    }
+
+    /// The solutions of the body over `data`, which is the evaluation
+    /// graph; the base graph is the one of the engine's scope.
+    pub fn solutions(&self, engine: &Engine, data: &Graph) -> Result<Vec<Solution>, String> {
+        let QueryResults::Solutions(solutions) = engine.execute(data, &self.query)? else {
+            return Err("the query is not a SELECT query".to_owned());
+        };
+        let mut rows = Vec::new();
+        for solution in solutions {
+            let solution = solution.map_err(|e| e.to_string())?;
+            rows.push(Solution(
+                solution
+                    .iter()
+                    .map(|(variable, term)| (variable.as_str().to_owned(), term.clone()))
+                    .collect(),
+            ));
+        }
+        Ok(rows)
     }
 }
 

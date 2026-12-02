@@ -21,6 +21,8 @@ description = "A SHACL 1.2 validation engine"
 oxrdf = { version = "=0.3.5", features = ["rdf-12"] }
 oxttl = { version = "=0.2.5", features = ["rdf-12"] }
 oxsdatatypes = "=0.2.4"
+# What oxrdf resolves IRIs with; SPARQL-RL documents need it for BASE.
+oxiri = "0.2"
 # sep-0002 adds dates, times and durations to SPARQL expressions; sep-0006 is
 # LATERAL, which pre-binding is built on.
 spargebra = { version = "=0.4.8", features = ["sparql-12", "sep-0002", "sep-0006"] }

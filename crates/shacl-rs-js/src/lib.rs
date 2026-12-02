@@ -77,13 +77,33 @@ export interface InferTextOptions extends InferOptions {
   shapesBaseIri?: string;
 }
 
+export interface RuleSetOptions {
+  /** Base IRI for relative IRIs in the rule set, until it declares one with BASE. */
+  baseIri?: string;
+}
+
+export interface RuleSetInferOptions {
+  /** Syntax of the data text. Default: "turtle". */
+  dataFormat?: Format;
+  /** Base IRI for relative IRIs in the data text. */
+  dataBaseIri?: string;
+  /** How many triples rules may infer. Default: 1000000. */
+  maxInferredTriples?: number;
+}
+
+/** Options of the one-call `inferRules` function. */
+export interface RuleSetInferTextOptions extends RuleSetInferOptions {
+  /** Base IRI for relative IRIs in the rule set, until it declares one with BASE. */
+  rulesBaseIri?: string;
+}
+
 export interface Triple {
   subject: Term;
   predicate: Term;
   object: Term;
 }
 
-/** What the rules of a shapes graph infer from a data graph. */
+/** What the rules of a shapes graph, or a SPARQL-RL rule set, infer from a data graph. */
 export interface Inferred {
   /** The inferred triples: those the rules produce that the data graph does not have. */
   triples: Triple[];
@@ -137,15 +157,18 @@ export interface Diagnostic {
 
 /**
  * Errors thrown by this module are `Error` objects with:
- * - `name`: "ShaclParseError" (with `source`: "data" | "shapes") for a syntax
- *   error in the input, or "ShaclFailure" when validation or the execution
- *   of rules could not be carried out;
+ * - `name`: "ShaclParseError" (with `source`: "data" | "shapes" | "rules")
+ *   for a syntax error in the input, or "ShaclFailure" when validation or
+ *   the execution of rules could not be carried out;
  * - `kind`: "parse", "illFormedShapesGraph", "unsupportedRecursion",
  *   "resourceLimit", "nodeExpression", "sparql", "rule" or "unsupported".
+ *
+ * A SPARQL-RL rule set with a rule that is not well-formed, or with rules
+ * that cannot be stratified, is a "ShaclFailure" of kind "rule".
  */
 export interface ShaclError extends Error {
   kind: string;
-  source?: "data" | "shapes";
+  source?: "data" | "shapes" | "rules";
 }
 "#;
 
@@ -323,15 +346,62 @@ fn run_infer(shapes: &shacl_rs::Shapes, data: &str, options: &JsValue) -> Result
         .map(NamedNode::new)
         .collect();
     let rule_sets = rule_sets.map_err(|e| type_error(&format!("ruleSets: invalid IRI: {e}")))?;
-    let inferred = shacl_rs::infer(&data, shapes, &engine_options(options)?, &rule_sets)
+    let graph = shacl_rs::infer(&data, shapes, &engine_options(options)?, &rule_sets)
         .map_err(|f| failure(&f))?;
-    let object = JSON::parse(&format!("{{\"triples\":{}}}", triples_to_json(&inferred)))?;
+    inferred(&graph, &[])
+}
+
+/// The inferred triples as an object with `triples` and `turtle`.
+fn inferred(graph: &Graph, prefixes: &[(String, String)]) -> Result<JsValue, JsValue> {
+    let prefixes: Vec<(&str, &str)> = prefixes
+        .iter()
+        .map(|(prefix, namespace)| (prefix.as_str(), namespace.as_str()))
+        .collect();
+    let object = JSON::parse(&format!("{{\"triples\":{}}}", triples_to_json(graph)))?;
     Reflect::set(
         &object,
         &"turtle".into(),
-        &io::to_turtle(&inferred, &[]).into(),
+        &io::to_turtle(graph, &prefixes).into(),
     )?;
     Ok(object)
+}
+
+/// Parses a SPARQL-RL rule set. A syntax error is a `ShaclParseError`; a
+/// rule set that cannot be evaluated for another reason is a `ShaclFailure`.
+fn parse_rules(text: &str, base_iri: Option<String>) -> Result<shacl_rs::srl::RuleSet, JsValue> {
+    shacl_rs::srl::RuleSet::parse(text, base_iri.as_deref()).map_err(|problem| {
+        if problem.kind() == shacl_rs::srl::ErrorKind::Syntax {
+            let error = error("ShaclParseError", "parse", &format!("rules: {problem}"));
+            let _ = Reflect::set(&error, &"source".into(), &"rules".into());
+            error.into()
+        } else {
+            failure(&problem.into())
+        }
+    })
+}
+
+fn run_rules(
+    rules: &shacl_rs::srl::RuleSet,
+    data: &str,
+    options: &JsValue,
+) -> Result<JsValue, JsValue> {
+    let data = parse(
+        "data",
+        data,
+        string_option(options, "dataFormat")?,
+        string_option(options, "dataBaseIri")?,
+    )?;
+    let defaults = Options::default();
+    let options = Options {
+        max_inferred_triples: count_option(
+            options,
+            "maxInferredTriples",
+            defaults.max_inferred_triples,
+        )?,
+        ..defaults
+    };
+    let graph = shacl_rs::srl::infer(&data, rules, &options).map_err(|f| failure(&f))?;
+    inferred(&graph, rules.prefixes())
 }
 
 fn run(shapes: &shacl_rs::Shapes, data: &str, options: &JsValue) -> Result<JsValue, JsValue> {
@@ -440,6 +510,63 @@ pub fn infer(
         string_option(&options, "shapesBaseIri")?,
     )?;
     run_infer(&shacl_rs::Shapes::compile(&graph), data, &options)
+}
+
+/// A SPARQL-RL rule set. Parse once, then evaluate it on any number of data
+/// graphs with [`RuleSet::infer`].
+#[wasm_bindgen]
+pub struct RuleSet {
+    inner: shacl_rs::srl::RuleSet,
+}
+
+#[wasm_bindgen]
+impl RuleSet {
+    /// Parses a SPARQL-RL document and prepares it for evaluation. Throws a
+    /// `ShaclParseError` for a syntax error, and a `ShaclFailure` if a rule
+    /// is not well-formed, the rules cannot be stratified, or the document
+    /// has `IMPORTS`.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        text: &str,
+        #[wasm_bindgen(unchecked_param_type = "RuleSetOptions | null | undefined")]
+        options: JsValue,
+    ) -> Result<RuleSet, JsValue> {
+        Ok(Self {
+            inner: parse_rules(text, string_option(&options, "baseIri")?)?,
+        })
+    }
+
+    /// The number of rules.
+    #[wasm_bindgen(getter)]
+    pub fn size(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// Evaluates the rule set on a data graph and returns the inferred
+    /// triples. Throws a `ShaclParseError` for invalid data and a
+    /// `ShaclFailure` if the rules cannot be evaluated.
+    #[wasm_bindgen(unchecked_return_type = "Inferred")]
+    pub fn infer(
+        &self,
+        data: &str,
+        #[wasm_bindgen(unchecked_param_type = "RuleSetInferOptions | null | undefined")]
+        options: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        run_rules(&self.inner, data, &options)
+    }
+}
+
+/// Evaluates a SPARQL-RL rule set on a data graph, both given as text, and
+/// returns the inferred triples.
+#[wasm_bindgen(js_name = inferRules, unchecked_return_type = "Inferred")]
+pub fn infer_rules(
+    data: &str,
+    rules: &str,
+    #[wasm_bindgen(unchecked_param_type = "RuleSetInferTextOptions | null | undefined")]
+    options: JsValue,
+) -> Result<JsValue, JsValue> {
+    let rules = parse_rules(rules, string_option(&options, "rulesBaseIri")?)?;
+    run_rules(&rules, data, &options)
 }
 
 /// Validates data against shapes, both given as text.

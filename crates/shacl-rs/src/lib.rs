@@ -1,5 +1,6 @@
 //! A SHACL 1.2 engine: validation of data graphs against shapes graphs
-//! ([`validate`]), and the inference rules of shapes graphs ([`infer`]).
+//! ([`validate`]), the inference rules of shapes graphs ([`infer`]), and
+//! rules written in SPARQL-RL ([`srl`]).
 //!
 //! ```
 //! use shacl_rs::{Options, Shapes, io, validate};
@@ -37,6 +38,7 @@ mod sparql;
 #[cfg(not(feature = "sparql"))]
 #[path = "sparql_off.rs"]
 mod sparql;
+pub mod srl;
 pub mod ui;
 mod validate;
 pub mod vocab;
