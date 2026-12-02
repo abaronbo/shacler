@@ -338,3 +338,88 @@ pub fn earl(runs: &[TestRun]) -> String {
     }
     out
 }
+
+/// The inputs of every `sht:Validate` test together with what the native
+/// engine makes of them, as JSON.
+///
+/// The WebAssembly and Python packages are tested against this: for the same
+/// inputs they must give the same report as the engine that the W3C
+/// comparison has checked.
+///
+/// ```json
+/// [ { "id": "core/node/and-001",
+///     "dataPath": "/abs/path.ttl", "dataBase": "https://...",
+///     "shapesPath": "/abs/path.ttl", "shapesBase": "https://...",
+///     "conformanceDisallows": null,
+///     "w3c": "pass",
+///     "native": { "report": { ... } } } ]
+/// ```
+///
+/// `native` is `{"report": ...}` or `{"failure": "<kind code>"}`.
+pub fn validate_cases() -> Result<String, String> {
+    use shacl_rs::report::string_to_json as quote;
+    let mut loader = Loader::new(suite_root());
+    let tests = loader.tests(&format!("{BASE}manifest.ttl"))?;
+    let mut cases = Vec::new();
+    for test in tests.iter().filter(|t| t.kind == sht::VALIDATE) {
+        let graph = &test.graph;
+        let (Some(action), Some(expected)) = (
+            graph.object(&test.node, mf::ACTION),
+            graph.object(&test.node, mf::RESULT),
+        ) else {
+            continue;
+        };
+        let (Some(Term::NamedNode(data_iri)), Some(Term::NamedNode(shapes_iri))) = (
+            graph.object(&action, sht::DATA_GRAPH),
+            graph.object(&action, sht::SHAPES_GRAPH),
+        ) else {
+            continue;
+        };
+        let disallows: Vec<NamedNode> = graph
+            .objects(&expected, sh::CONFORMANCE_DISALLOWS)
+            .into_iter()
+            .filter_map(|t| match t {
+                Term::NamedNode(n) => Some(n),
+                _ => None,
+            })
+            .collect();
+        let options = Options {
+            conformance_disallows: (!disallows.is_empty()).then_some(disallows.clone()),
+            ..Options::default()
+        };
+        let data = loader.graph(data_iri.as_str())?;
+        let shapes = loader.graph(shapes_iri.as_str())?;
+        let native = match shacl_rs::validate(&data, &Shapes::compile(&shapes), &options) {
+            Ok(report) => format!("{{\"report\":{}}}", report.to_json()),
+            Err(failure) => format!("{{\"failure\":{}}}", quote(failure.kind().code())),
+        };
+        let w3c = match run_test(&mut loader, test) {
+            Outcome::Pass => "pass",
+            Outcome::Fail(_) => "fail",
+            Outcome::Unsupported(_) => "unsupported",
+        };
+        let path = |iri: &str| -> Result<String, String> {
+            let path = loader.local_path(iri)?;
+            let path = path
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(quote(&path.to_string_lossy()))
+        };
+        let disallows = if disallows.is_empty() {
+            "null".to_owned()
+        } else {
+            let items: Vec<String> = disallows.iter().map(|d| quote(d.as_str())).collect();
+            format!("[{}]", items.join(","))
+        };
+        cases.push(format!(
+            "{{\"id\":{},\"dataPath\":{},\"dataBase\":{},\"shapesPath\":{},\"shapesBase\":{},\"conformanceDisallows\":{disallows},\"w3c\":{},\"native\":{native}}}",
+            quote(&test.id),
+            path(data_iri.as_str())?,
+            quote(data_iri.as_str()),
+            path(shapes_iri.as_str())?,
+            quote(shapes_iri.as_str()),
+            quote(w3c),
+        ));
+    }
+    Ok(format!("[\n{}\n]\n", cases.join(",\n")))
+}

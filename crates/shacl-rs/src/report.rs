@@ -253,6 +253,20 @@ fn json_field(out: &mut String, name: &str, text: &str) {
     json_string(out, text);
 }
 
+/// A term as a JSON object, in the form used by [`ValidationReport::to_json`].
+pub fn term_to_json(term: &Term) -> String {
+    let mut out = String::new();
+    json_term(&mut out, term);
+    out
+}
+
+/// A string as a JSON string literal.
+pub fn string_to_json(text: &str) -> String {
+    let mut out = String::new();
+    json_string(&mut out, text);
+    out
+}
+
 fn json_term(out: &mut String, term: &Term) {
     out.push('{');
     match term {

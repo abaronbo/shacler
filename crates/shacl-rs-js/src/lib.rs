@@ -1,0 +1,345 @@
+//! JavaScript bindings for `shacl-rs`, compiled to WebAssembly.
+//!
+//! The bindings are deliberately thin: text in, a plain JavaScript object
+//! out. See the TypeScript declarations below for the shape of the API.
+
+use js_sys::{Array, Error, JSON, Reflect};
+use shacl_rs::rdf::named;
+use shacl_rs::report::{string_to_json, term_to_json};
+use shacl_rs::vocab::sh;
+use shacl_rs::{Graph, NamedNode, Options, io};
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen(typescript_custom_section)]
+const TYPES: &str = r#"
+/** An RDF term. */
+export type Term =
+  | { type: "iri"; value: string }
+  | { type: "bnode"; value: string }
+  | { type: "literal"; value: string; datatype: string; language?: string; direction?: "ltr" | "rtl" }
+  | { type: "triple"; subject: Term; predicate: Term; object: Term };
+
+export type Severity = "violation" | "warning" | "info";
+export type Format = "turtle" | "ntriples";
+
+export interface ShapesOptions {
+  /** Syntax of the shapes text. Default: "turtle". */
+  format?: Format;
+  /** Base IRI for relative IRIs in the shapes text. */
+  baseIri?: string;
+}
+
+export interface ValidateOptions {
+  /** Syntax of the data text. Default: "turtle". */
+  dataFormat?: Format;
+  /** Base IRI for relative IRIs in the data text. */
+  dataBaseIri?: string;
+  /** Severities that are reported but do not make the data non-conforming. */
+  allowSeverity?: Severity[];
+  /** The exact set of severity IRIs that make data non-conforming. Overrides allowSeverity. */
+  conformanceDisallows?: string[];
+  /** Also read rdfs:subClassOf triples from the shapes graph. Default: false. */
+  subclassOfInShapesGraph?: boolean;
+  /** Explain results with nested results (sh:detail). Default: true. */
+  details?: boolean;
+  /** Generate a message for results whose shape declares none. Default: true. */
+  defaultMessages?: boolean;
+  /** How deeply shapes may nest before validation fails. Default: 256. */
+  maxDepth?: number;
+}
+
+/** Options of the one-call `validate` function. */
+export interface ValidateTextOptions extends ValidateOptions {
+  /** Syntax of the shapes text. Default: "turtle". */
+  shapesFormat?: Format;
+  /** Base IRI for relative IRIs in the shapes text. */
+  shapesBaseIri?: string;
+}
+
+export interface ValidationResult {
+  focusNode: Term;
+  /** The path as a SPARQL property path, or null. */
+  resultPath: string | null;
+  value: Term | null;
+  /** Severity IRI, e.g. "http://www.w3.org/ns/shacl#Violation". */
+  severity: string;
+  /** Constraint component IRI. */
+  sourceConstraintComponent: string;
+  sourceShape: Term;
+  messages: { value: string; language?: string }[];
+  /** True if the message was generated because the shape declares none. */
+  generatedMessage: boolean;
+  /** Results that explain this one. */
+  details: ValidationResult[];
+}
+
+export interface ValidationReport {
+  conforms: boolean;
+  /** The severities that break conformance, or null for the default set. */
+  conformanceDisallows: string[] | null;
+  results: ValidationResult[];
+  /** The report as Turtle, in the SHACL validation report vocabulary. */
+  turtle: string;
+}
+
+/** A shape that cannot be used for validation. */
+export interface Diagnostic {
+  shape: Term;
+  message: string;
+  /** True if the shape needs a feature that is not implemented; false if it breaks a syntax rule. */
+  unsupported: boolean;
+}
+
+/**
+ * Errors thrown by this module are `Error` objects with:
+ * - `name`: "ShaclParseError" (with `source`: "data" | "shapes") for a syntax
+ *   error in the input, or "ShaclFailure" when validation could not be
+ *   carried out;
+ * - `kind`: "parse", "illFormedShapesGraph", "unsupportedRecursion",
+ *   "resourceLimit", "nodeExpression" or "unsupported".
+ */
+export interface ShaclError extends Error {
+  kind: string;
+  source?: "data" | "shapes";
+}
+"#;
+
+/// A JavaScript `Error` with a `name` and a `kind`.
+fn error(name: &str, kind: &str, message: &str) -> Error {
+    let error = Error::new(message);
+    error.set_name(name);
+    let _ = Reflect::set(&error, &"kind".into(), &kind.into());
+    error
+}
+
+fn parse_error(source: &str, problem: &io::ParseError) -> JsValue {
+    let error = error("ShaclParseError", "parse", &format!("{source}: {problem}"));
+    let _ = Reflect::set(&error, &"source".into(), &source.into());
+    error.into()
+}
+
+fn failure(failure: &shacl_rs::Failure) -> JsValue {
+    error("ShaclFailure", failure.kind().code(), &failure.to_string()).into()
+}
+
+fn type_error(message: &str) -> JsValue {
+    js_sys::TypeError::new(message).into()
+}
+
+/// An optional property of an options object. `undefined` and `null` count
+/// as absent, and so does a missing options object.
+fn option(options: &JsValue, key: &str) -> Option<JsValue> {
+    if options.is_undefined() || options.is_null() {
+        return None;
+    }
+    Reflect::get(options, &key.into())
+        .ok()
+        .filter(|value| !value.is_undefined() && !value.is_null())
+}
+
+fn string_option(options: &JsValue, key: &str) -> Result<Option<String>, JsValue> {
+    match option(options, key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_string()
+            .map(Some)
+            .ok_or_else(|| type_error(&format!("{key} must be a string"))),
+    }
+}
+
+fn bool_option(options: &JsValue, key: &str) -> Result<Option<bool>, JsValue> {
+    match option(options, key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| type_error(&format!("{key} must be a boolean"))),
+    }
+}
+
+fn strings_option(options: &JsValue, key: &str) -> Result<Option<Vec<String>>, JsValue> {
+    let Some(value) = option(options, key) else {
+        return Ok(None);
+    };
+    if !Array::is_array(&value) {
+        return Err(type_error(&format!("{key} must be an array of strings")));
+    }
+    Array::from(&value)
+        .iter()
+        .map(|item| {
+            item.as_string()
+                .ok_or_else(|| type_error(&format!("{key} must be an array of strings")))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+fn parse(
+    source: &str,
+    text: &str,
+    format: Option<String>,
+    base_iri: Option<String>,
+) -> Result<Graph, JsValue> {
+    let graph = match format.as_deref() {
+        None | Some("turtle") => io::parse_turtle(text, base_iri.as_deref()),
+        Some("ntriples") => io::parse_ntriples(text),
+        Some(other) => {
+            return Err(type_error(&format!(
+                "unknown format \"{other}\": use \"turtle\" or \"ntriples\""
+            )));
+        }
+    };
+    graph.map_err(|e| parse_error(source, &e))
+}
+
+fn run_options(options: &JsValue) -> Result<Options, JsValue> {
+    let defaults = Options::default();
+    let mut conformance_disallows: Option<Vec<NamedNode>> = None;
+    if let Some(allowed) = strings_option(options, "allowSeverity")? {
+        let mut disallowed = Vec::new();
+        for (name, iri) in [
+            ("violation", sh::VIOLATION),
+            ("warning", sh::WARNING),
+            ("info", sh::INFO),
+        ] {
+            if !allowed.iter().any(|a| a == name) {
+                disallowed.push(named(iri));
+            }
+        }
+        if let Some(unknown) = allowed
+            .iter()
+            .find(|a| !["violation", "warning", "info"].contains(&a.as_str()))
+        {
+            return Err(type_error(&format!(
+                "unknown severity \"{unknown}\" in allowSeverity"
+            )));
+        }
+        conformance_disallows = Some(disallowed);
+    }
+    if let Some(iris) = strings_option(options, "conformanceDisallows")? {
+        let iris: Result<Vec<NamedNode>, _> = iris.into_iter().map(NamedNode::new).collect();
+        conformance_disallows =
+            Some(iris.map_err(|e| type_error(&format!("conformanceDisallows: invalid IRI: {e}")))?);
+    }
+    let max_depth = match option(options, "maxDepth") {
+        None => defaults.max_depth,
+        Some(value) => match value.as_f64() {
+            Some(n) if n >= 1.0 && n.fract() == 0.0 => n as usize,
+            _ => return Err(type_error("maxDepth must be a positive integer")),
+        },
+    };
+    Ok(Options {
+        conformance_disallows,
+        subclass_of_in_shapes_graph: bool_option(options, "subclassOfInShapesGraph")?
+            .unwrap_or(defaults.subclass_of_in_shapes_graph),
+        max_depth,
+        default_messages: bool_option(options, "defaultMessages")?
+            .unwrap_or(defaults.default_messages),
+        detail_depth: match bool_option(options, "details")? {
+            Some(false) => 0,
+            _ => defaults.detail_depth,
+        },
+    })
+}
+
+fn run(shapes: &shacl_rs::Shapes, data: &str, options: &JsValue) -> Result<JsValue, JsValue> {
+    let data = parse(
+        "data",
+        data,
+        string_option(options, "dataFormat")?,
+        string_option(options, "dataBaseIri")?,
+    )?;
+    let report =
+        shacl_rs::validate(&data, shapes, &run_options(options)?).map_err(|f| failure(&f))?;
+    let object = JSON::parse(&report.to_json())?;
+    Reflect::set(&object, &"turtle".into(), &report.to_turtle().into())?;
+    Ok(object)
+}
+
+/// A compiled shapes graph. Compile once, then validate any number of data
+/// graphs with [`Shapes::validate`].
+#[wasm_bindgen]
+pub struct Shapes {
+    inner: shacl_rs::Shapes,
+}
+
+#[wasm_bindgen]
+impl Shapes {
+    /// Parses and compiles a shapes graph. Throws a `ShaclParseError` if the
+    /// text is not valid.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        text: &str,
+        #[wasm_bindgen(unchecked_param_type = "ShapesOptions | null | undefined")] options: JsValue,
+    ) -> Result<Shapes, JsValue> {
+        let graph = parse(
+            "shapes",
+            text,
+            string_option(&options, "format")?,
+            string_option(&options, "baseIri")?,
+        )?;
+        Ok(Self {
+            inner: shacl_rs::Shapes::compile(&graph),
+        })
+    }
+
+    /// The number of shapes found.
+    #[wasm_bindgen(getter)]
+    pub fn size(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// Shapes that cannot be used for validation, and why.
+    #[wasm_bindgen(unchecked_return_type = "Diagnostic[]")]
+    pub fn diagnostics(&self) -> Result<JsValue, JsValue> {
+        let items: Vec<String> = self
+            .inner
+            .diagnostics()
+            .iter()
+            .map(|d| {
+                format!(
+                    "{{\"shape\":{},\"message\":{},\"unsupported\":{}}}",
+                    term_to_json(&d.shape),
+                    string_to_json(&d.message),
+                    d.unsupported
+                )
+            })
+            .collect();
+        JSON::parse(&format!("[{}]", items.join(",")))
+    }
+
+    /// Validates a data graph. Throws a `ShaclParseError` for invalid data
+    /// and a `ShaclFailure` if validation cannot be carried out.
+    #[wasm_bindgen(unchecked_return_type = "ValidationReport")]
+    pub fn validate(
+        &self,
+        data: &str,
+        #[wasm_bindgen(unchecked_param_type = "ValidateOptions | null | undefined")]
+        options: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        run(&self.inner, data, &options)
+    }
+}
+
+/// Validates data against shapes, both given as text.
+#[wasm_bindgen(unchecked_return_type = "ValidationReport")]
+pub fn validate(
+    data: &str,
+    shapes: &str,
+    #[wasm_bindgen(unchecked_param_type = "ValidateTextOptions | null | undefined")]
+    options: JsValue,
+) -> Result<JsValue, JsValue> {
+    let graph = parse(
+        "shapes",
+        shapes,
+        string_option(&options, "shapesFormat")?,
+        string_option(&options, "shapesBaseIri")?,
+    )?;
+    run(&shacl_rs::Shapes::compile(&graph), data, &options)
+}
+
+/// The version of the engine.
+#[wasm_bindgen]
+pub fn version() -> String {
+    env!("CARGO_PKG_VERSION").to_owned()
+}

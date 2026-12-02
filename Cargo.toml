@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/shacl-rs", "crates/shacl-rs-cli", "crates/shacl-rs-testsuite"]
+members = [
+    "crates/shacl-rs",
+    "crates/shacl-rs-cli",
+    "crates/shacl-rs-js",
+    "crates/shacl-rs-py",
+    "crates/shacl-rs-testsuite",
+]
 resolver = "3"
 
 [workspace.package]

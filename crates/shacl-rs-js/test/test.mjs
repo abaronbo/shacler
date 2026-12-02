@@ -1,0 +1,181 @@
+// Tests of the WebAssembly package, run with Node's built-in test runner:
+//
+//   scripts/test-js.sh
+//
+// which builds the package into pkg-node/, exports the W3C validate cases
+// with the native engine's results, and runs this file.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = join(here, "../../..");
+const shacl = createRequire(import.meta.url)(join(here, "../pkg-node/shacl_rs_js.js"));
+
+const PREFIXES = `@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://ex/> .\n`;
+const SHAPES = `${PREFIXES}
+ex:Person a sh:ShapeClass ;
+  sh:property [ sh:path ex:name ; sh:minCount 1 ; sh:message "A person needs a name."@en ] ;
+  sh:property [ sh:path ex:address ; sh:node ex:Address ] .
+ex:Address a sh:NodeShape ; sh:property [ sh:path ex:city ; sh:minCount 1 ; sh:severity sh:Warning ] .`;
+const GOOD = `${PREFIXES} ex:a a ex:Person ; ex:name "A" ; ex:address [ ex:city "X" ] .`;
+const BAD = `${PREFIXES} ex:b a ex:Person ; ex:address ex:home . ex:home ex:street "S" .`;
+
+test("validate returns a plain report object", () => {
+  const good = shacl.validate(GOOD, SHAPES);
+  assert.equal(good.conforms, true);
+  assert.deepEqual(good.results, []);
+  assert.equal(good.conformanceDisallows, null);
+  assert.match(good.turtle, /sh:conforms true/);
+
+  const bad = shacl.validate(BAD, SHAPES);
+  assert.equal(bad.conforms, false);
+  assert.equal(bad.results.length, 2);
+  const [address, name] = bad.results;
+  assert.deepEqual(address.focusNode, { type: "iri", value: "http://ex/b" });
+  assert.equal(address.resultPath, "<http://ex/address>");
+  assert.deepEqual(address.value, { type: "iri", value: "http://ex/home" });
+  assert.equal(address.sourceConstraintComponent, "http://www.w3.org/ns/shacl#NodeConstraintComponent");
+  assert.equal(address.generatedMessage, true);
+  assert.equal(address.details.length, 1);
+  assert.equal(address.details[0].severity, "http://www.w3.org/ns/shacl#Warning");
+  assert.deepEqual(name.messages, [{ value: "A person needs a name.", language: "en" }]);
+  assert.equal(name.generatedMessage, false);
+  assert.equal(name.value, null);
+  // The object survives structured cloning, so it can cross a worker boundary.
+  assert.deepEqual(structuredClone(bad), bad);
+});
+
+test("Shapes compiles once and validates many times", () => {
+  const shapes = new shacl.Shapes(SHAPES);
+  assert.equal(shapes.size, 5);
+  assert.deepEqual(shapes.diagnostics(), []);
+  assert.equal(shapes.validate(GOOD).conforms, true);
+  assert.equal(shapes.validate(BAD).conforms, false);
+  assert.equal(shapes.validate(GOOD, null).conforms, true);
+  shapes.free();
+});
+
+test("options change the outcome", () => {
+  // The address only produces a warning; with warnings allowed, sh:node passes.
+  const lenient = shacl.validate(BAD, SHAPES, { allowSeverity: ["warning", "info"] });
+  assert.deepEqual(lenient.conformanceDisallows, ["http://www.w3.org/ns/shacl#Violation"]);
+  assert.equal(lenient.results.length, 1);
+  const same = shacl.validate(BAD, SHAPES, {
+    conformanceDisallows: ["http://www.w3.org/ns/shacl#Violation"],
+  });
+  // Blank-node labels differ between two parses, so compare the masked form.
+  assert.deepEqual(canonical(same), canonical(lenient));
+
+  const plain = shacl.validate(BAD, SHAPES, { details: false, defaultMessages: false });
+  assert.deepEqual(plain.results[0].details, []);
+  assert.deepEqual(plain.results[0].messages, []);
+
+  const data = `${PREFIXES} ex:s a ex:Student .`;
+  const shapes = `${SHAPES} ex:Student <http://www.w3.org/2000/01/rdf-schema#subClassOf> ex:Person .`;
+  assert.equal(shacl.validate(data, shapes).conforms, true);
+  assert.equal(shacl.validate(data, shapes, { subclassOfInShapesGraph: true }).conforms, false);
+
+  const ntriples = `<http://ex/b> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://ex/Person> .`;
+  assert.equal(shacl.validate(ntriples, SHAPES, { dataFormat: "ntriples" }).conforms, false);
+});
+
+test("errors are typed", () => {
+  const thrown = (fn) => {
+    try {
+      fn();
+    } catch (e) {
+      return e;
+    }
+    assert.fail("expected an error");
+  };
+  const syntax = thrown(() => shacl.validate("not turtle", SHAPES));
+  assert.equal(syntax.name, "ShaclParseError");
+  assert.equal(syntax.kind, "parse");
+  assert.equal(syntax.source, "data");
+  assert.equal(thrown(() => new shacl.Shapes("not turtle")).source, "shapes");
+
+  const illFormed = `${PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:minLength "x" .`;
+  const shapes = new shacl.Shapes(illFormed);
+  assert.equal(shapes.diagnostics().length, 1);
+  assert.equal(shapes.diagnostics()[0].unsupported, false);
+  const failure = thrown(() => shapes.validate(GOOD));
+  assert.equal(failure.name, "ShaclFailure");
+  assert.equal(failure.kind, "illFormedShapesGraph");
+
+  const sparql = `${PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:sparql [ sh:select "SELECT $this WHERE {}" ] .`;
+  assert.equal(thrown(() => shacl.validate(GOOD, sparql)).kind, "unsupported");
+
+  assert.ok(thrown(() => shacl.validate(GOOD, SHAPES, { dataFormat: "xml" })) instanceof TypeError);
+  assert.ok(thrown(() => shacl.validate(GOOD, SHAPES, { details: "yes" })) instanceof TypeError);
+  assert.ok(thrown(() => shacl.validate(GOOD, SHAPES, { allowSeverity: ["fatal"] })) instanceof TypeError);
+});
+
+// Blank-node labels are random per parse, so they are masked before
+// comparing, and results are compared as multisets.
+function canonical(report) {
+  const mask = (value) => {
+    if (Array.isArray(value)) return value.map(mask);
+    if (value && typeof value === "object") {
+      if (value.type === "bnode") return { type: "bnode" };
+      const copy = {};
+      for (const key of Object.keys(value).sort()) {
+        copy[key] = key === "details" ? results(value[key]) : mask(value[key]);
+      }
+      return copy;
+    }
+    return value;
+  };
+  const results = (list) => list.map((r) => JSON.stringify(mask(r))).sort();
+  return {
+    conforms: report.conforms,
+    conformanceDisallows: report.conformanceDisallows,
+    results: results(report.results),
+  };
+}
+
+test("every W3C validate case gives the same result as the native engine", () => {
+  let cases;
+  try {
+    cases = JSON.parse(readFileSync(join(root, "target/validate-cases.json"), "utf8"));
+  } catch {
+    assert.fail("target/validate-cases.json is missing: run scripts/test-js.sh");
+  }
+  assert.ok(cases.length > 250, `only ${cases.length} cases`);
+  const mismatches = [];
+  let reports = 0;
+  let failures = 0;
+  let passing = 0;
+  for (const c of cases) {
+    let outcome;
+    try {
+      const report = shacl.validate(
+        readFileSync(c.dataPath, "utf8"),
+        readFileSync(c.shapesPath, "utf8"),
+        {
+          dataBaseIri: c.dataBase,
+          shapesBaseIri: c.shapesBase,
+          conformanceDisallows: c.conformanceDisallows ?? undefined,
+        },
+      );
+      outcome = { report: canonical(report) };
+      reports += 1;
+    } catch (e) {
+      outcome = { failure: e.kind };
+      failures += 1;
+    }
+    const expected = c.native.report ? { report: canonical(c.native.report) } : c.native;
+    if (JSON.stringify(outcome) !== JSON.stringify(expected)) mismatches.push(c.id);
+    else if (c.w3c === "pass") passing += 1;
+  }
+  console.log(
+    `${cases.length} cases: ${reports} reports, ${failures} failures; ` +
+      `${passing} of the cases that pass the W3C comparison natively match`,
+  );
+  assert.deepEqual(mismatches, []);
+  assert.ok(passing >= 174, `only ${passing} W3C-passing cases matched`);
+});

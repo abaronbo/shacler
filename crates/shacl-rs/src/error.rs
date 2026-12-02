@@ -19,6 +19,21 @@ pub enum FailureKind {
     Unsupported,
 }
 
+impl FailureKind {
+    /// A stable identifier for the kind, for bindings and machine-readable
+    /// output: `illFormedShapesGraph`, `unsupportedRecursion`,
+    /// `resourceLimit`, `nodeExpression` or `unsupported`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::IllFormedShapesGraph => "illFormedShapesGraph",
+            Self::UnsupportedRecursion => "unsupportedRecursion",
+            Self::ResourceLimit => "resourceLimit",
+            Self::NodeExpression => "nodeExpression",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
 impl fmt::Display for FailureKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {

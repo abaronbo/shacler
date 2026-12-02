@@ -1,1 +1,6 @@
 /target
+/crates/shacl-rs-js/pkg
+/crates/shacl-rs-js/pkg-node
+/.venv
+__pycache__/
+*.so
