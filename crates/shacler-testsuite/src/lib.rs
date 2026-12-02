@@ -757,7 +757,7 @@ pub fn conformance_markdown(runs: &[TestRun], srl_runs: &[TestRun], suite_commit
 /// the tests of the main manifest, or of the SPARQL-RL tests, which are
 /// reported separately.
 pub fn earl(runs: &[TestRun]) -> String {
-    const SUBJECT: &str = "https://crates.io/crates/shacler";
+    const SUBJECT: &str = "https://github.com/abaronbo/shacler";
     let mut out = String::new();
     out.push_str("@prefix doap: <http://usefulinc.com/ns/doap#> .\n");
     out.push_str("@prefix earl: <http://www.w3.org/ns/earl#> .\n\n");
