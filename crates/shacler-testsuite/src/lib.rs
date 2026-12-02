@@ -765,7 +765,8 @@ pub fn earl(runs: &[TestRun]) -> String {
     out.push_str("@prefix earl: <http://www.w3.org/ns/earl#> .\n\n");
     let _ = writeln!(
         out,
-        "<{SUBJECT}> a doap:Project, earl:Software, earl:TestSubject ;\n  doap:name \"Shacler\" ;\n  doap:description \"{DESCRIPTION}\" ;\n  doap:programming-language \"Rust\" ;\n  doap:repository <{SUBJECT}> ;\n  doap:developer <{DEVELOPER}> .\n"
+        "<{SUBJECT}> a doap:Project, earl:Software, earl:TestSubject ;\n  doap:name \"Shacler {}\" ;\n  doap:description \"{DESCRIPTION}\" ;\n  doap:programming-language \"Rust\" ;\n  doap:repository <{SUBJECT}> ;\n  doap:developer <{DEVELOPER}> .\n",
+        env!("CARGO_PKG_VERSION")
     );
     for run in runs {
         let outcome = match run.outcome {
