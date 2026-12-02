@@ -27,7 +27,7 @@ The W3C suite's main manifest has 609 tests. Their state today
 | Test type | Count | Passing | Needed for the rest |
 | --- | ---: | ---: | --- |
 | `sht:Validate` requiring Core | 174 | 174 | — |
-| `sht:Validate` in `sparql/` | 99 | 0 | M4 |
+| `sht:Validate` in `sparql/` | 99 | 0 | M4 (94), M5 (5); see section 4 |
 | `sht:Validate` in `node-expr/constraints` | 8 | 0 | M5 |
 | `sht:EvalNodeExpr` | 276 | 0 | M5, plus a new test handler |
 | `sht:Infer` and `sht:Validate` in `inference-rules/` | 48 | 0 | M6, plus a new test handler |
@@ -112,10 +112,21 @@ types.
 ## 4. Next: M4, SHACL-SPARQL
 
 **Goal.** `sh:sparql` constraints, SPARQL-based constraint components, and the
-two SPARQL node expressions used as targets. Turns `sparql/` green: 99 tests
-(component 7, functions 5, node 14, pre-binding 13, property 5,
-scope-interactions 54, targets 1). The 5 in `sparql/functions` probably have
-to wait for M5.
+two SPARQL node expressions used as targets.
+
+**Tests.** The `sparql/` folder holds 100 tests. The W3C reports page groups
+tests by the conformance class each one states with `mf:requires`, not by
+folder, so the numbers differ from the folder table in `CONFORMANCE.md`:
+
+| `mf:requires` | Tests | Where | Milestone |
+| --- | ---: | --- | --- |
+| `sht:SPARQLValidation` | 89 | component 7, node 13, pre-binding 13, property 2, scope-interactions 54 | M4 |
+| `sht:SPARQLNodeExpr` | 5 | node 1, property 3, targets 1 | M4 |
+| `sht:SPARQLCustomFunctions` | 5 | functions 5 | M5, they build on node expressions |
+| `sht:Core` | 1 | scope-interactions 1 | Passes already |
+
+So M4 is 94 tests: the 89 of "SPARQL Validation" on the reports page plus the
+5 that need `sh:SelectExpression` or `sh:SPARQLExprExpression`.
 
 **Dependencies to add** behind a cargo feature `sparql` on the engine (default
 on): `spargebra`, `sparopt`, `spareval`, same exact-pinned family as `oxrdf`,
