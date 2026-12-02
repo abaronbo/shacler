@@ -18,8 +18,13 @@ js-sys = "0.3"
 # oxrdf makes blank-node ids with `rand`; in a JavaScript host the random
 # bytes come from `crypto.getRandomValues`. The matching
 # `getrandom_backend="wasm_js"` setting is in `.cargo/config.toml`.
+#
+# The SPARQL evaluator reads the clock (for NOW(), and to time its own
+# planning); `oxsdatatypes/js` takes the time from JavaScript's `Date`.
+# Without it every query would panic on wasm32-unknown-unknown.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.3", features = ["wasm_js"] }
+oxsdatatypes = { workspace = true, features = ["js"] }
 
 [lints]
 workspace = true

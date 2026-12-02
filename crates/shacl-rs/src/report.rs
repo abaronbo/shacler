@@ -26,6 +26,9 @@ pub struct ValidationResult {
     pub severity: NamedNode,
     /// The constraint component that produced the result.
     pub source_constraint_component: NamedNode,
+    /// The SPARQL-based constraint that produced the result: the value of
+    /// `sh:sparql`. `None` for every other kind of constraint.
+    pub source_constraint: Option<Term>,
     /// The shape the focus node was validated against.
     pub source_shape: Term,
     /// The path of the property shape, or the offending predicate for `sh:closed`.
@@ -124,7 +127,7 @@ fn sort(results: &mut Vec<ValidationResult>) {
 }
 
 impl ValidationResult {
-    fn sort_key(&self) -> (String, String, String, String, String) {
+    fn sort_key(&self) -> (String, String, String, String, String, String) {
         (
             self.focus_node.to_string(),
             self.result_path
@@ -134,6 +137,10 @@ impl ValidationResult {
             self.source_constraint_component.as_str().to_owned(),
             self.value.as_ref().map(Term::to_string).unwrap_or_default(),
             self.source_shape.to_string(),
+            self.source_constraint
+                .as_ref()
+                .map(Term::to_string)
+                .unwrap_or_default(),
         )
     }
 
@@ -162,6 +169,9 @@ impl ValidationResult {
             sh::SOURCE_CONSTRAINT_COMPONENT,
             self.source_constraint_component.clone().into(),
         );
+        if let Some(constraint) = &self.source_constraint {
+            add(sh::SOURCE_CONSTRAINT, constraint.clone());
+        }
         add(sh::SOURCE_SHAPE, self.source_shape.clone());
         for message in &self.messages {
             add(sh::RESULT_MESSAGE, message.clone().into());
@@ -191,6 +201,7 @@ impl ValidationReport {
     ///                  "datatype": "http://www.w3.org/2001/XMLSchema#integer" },
     ///       "severity": "http://www.w3.org/ns/shacl#Violation",
     ///       "sourceConstraintComponent": "http://www.w3.org/ns/shacl#MinInclusiveConstraintComponent",
+    ///       "sourceConstraint": null,
     ///       "sourceShape": { "type": "bnode", "value": "b0" },
     ///       "messages": [ { "value": "Value must be greater than or equal to 0" } ],
     ///       "generatedMessage": true,
@@ -200,8 +211,9 @@ impl ValidationReport {
     /// Terms are objects with a `type` of `iri`, `bnode`, `literal` (with
     /// `datatype` and, where present, `language` and `direction`) or `triple`
     /// (with `subject`, `predicate` and `object`). `resultPath` is a SPARQL
-    /// property path, or `null`. `conformanceDisallows` is `null` when the
-    /// default set was used.
+    /// property path, or `null`. `sourceConstraint` is the term of the
+    /// `sh:sparql` constraint that produced the result, or `null`.
+    /// `conformanceDisallows` is `null` when the default set was used.
     pub fn to_json(&self) -> String {
         let mut out = String::new();
         out.push_str("{\"conforms\":");
@@ -329,6 +341,11 @@ fn json_result(out: &mut String, result: &ValidationResult) {
         "sourceConstraintComponent",
         result.source_constraint_component.as_str(),
     );
+    out.push_str(",\"sourceConstraint\":");
+    match &result.source_constraint {
+        Some(constraint) => json_term(out, constraint),
+        None => out.push_str("null"),
+    }
     out.push_str(",\"sourceShape\":");
     json_term(out, &result.source_shape);
     out.push_str(",\"messages\":");

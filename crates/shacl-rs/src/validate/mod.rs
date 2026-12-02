@@ -1,6 +1,7 @@
 //! The validation run: targets, conformance checking and constraint dispatch.
 
 mod components;
+mod sparql;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -37,6 +38,20 @@ impl Sink<'_> {
     fn done(&self) -> bool {
         matches!(self, Sink::Probe { violated: true })
     }
+}
+
+/// The parts of a validation result that the validator decides.
+#[derive(Default)]
+pub(super) struct Finding<'x> {
+    /// `sh:value`
+    pub value: Option<&'x Term>,
+    /// The result path, where it is not the shape's own path.
+    pub path: Option<Path>,
+    pub details: Vec<ValidationResult>,
+    /// Messages that take the place of the declared ones.
+    pub messages: Option<Vec<Literal>>,
+    /// The `sh:sparql` constraint that produced the result.
+    pub source_constraint: Option<&'x Term>,
 }
 
 /// A conformance check that is currently being computed.
@@ -227,9 +242,10 @@ impl<'a> Run<'a> {
     }
 
     /// Evaluates a node expression.
-    fn eval(&mut self, expr: &Expr, _focus: Option<&Term>) -> Check<Vec<Term>> {
+    fn eval(&mut self, expr: &Expr, focus: Option<&Term>) -> Check<Vec<Term>> {
         match expr {
             Expr::Constant(term) => Ok(vec![term.clone()]),
+            Expr::Select(query) => self.eval_query(query, focus),
         }
     }
 
@@ -464,6 +480,24 @@ impl<'a> Run<'a> {
         path: Option<Path>,
         details: Vec<ValidationResult>,
     ) {
+        let finding = Finding {
+            value,
+            path,
+            details,
+            ..Finding::default()
+        };
+        self.emit_finding(sink, shape, constraint, focus, finding);
+    }
+
+    /// Reports a validation result for a constraint.
+    fn emit_finding(
+        &self,
+        sink: &mut Sink<'_>,
+        shape: &Shape,
+        constraint: &Constraint,
+        focus: &Term,
+        finding: Finding<'_>,
+    ) {
         let severity = constraint
             .severity
             .as_ref()
@@ -479,29 +513,30 @@ impl<'a> Run<'a> {
             Sink::Collect(results) => {
                 // Declared messages win: the constraint's own, then the
                 // shape's. Only without either is one generated.
-                let mut messages = if constraint.messages.is_empty() {
-                    shape.messages.clone()
-                } else {
-                    constraint.messages.clone()
+                let mut messages = match finding.messages {
+                    Some(messages) => messages,
+                    None if constraint.messages.is_empty() => shape.messages.clone(),
+                    None => constraint.messages.clone(),
                 };
                 let generated_message = messages.is_empty() && self.options.default_messages;
                 if generated_message {
                     messages.push(Literal::new_simple_literal(default_message(
                         self.shapes,
-                        &constraint.kind,
-                        path.as_ref(),
+                        constraint,
+                        finding.path.as_ref(),
                     )));
                 }
                 results.push(ValidationResult {
                     focus_node: focus.clone(),
                     severity,
-                    source_constraint_component: named(constraint.component),
+                    source_constraint_component: constraint.component.clone(),
+                    source_constraint: finding.source_constraint.cloned(),
                     source_shape: shape.node.clone(),
-                    result_path: path.or_else(|| shape.path.clone()),
-                    value: value.cloned(),
+                    result_path: finding.path.or_else(|| shape.path.clone()),
+                    value: finding.value.cloned(),
                     messages,
                     generated_message,
-                    details,
+                    details: finding.details,
                 });
             }
         }

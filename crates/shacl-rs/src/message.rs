@@ -3,7 +3,7 @@
 //! SHACL leaves these to the implementation. They state the rule that was
 //! broken, in the same terms as the constraint parameter.
 
-use crate::ir::{Compiled, ConstraintKind, NodeKinds, RangeOp, ShapeId};
+use crate::ir::{Compiled, Constraint, ConstraintKind, NodeKinds, RangeOp, ShapeId};
 use crate::path::Path;
 use crate::rdf::{NamedNode, Term};
 use crate::vocab::{rdf, rdfs, sh, xsd};
@@ -96,11 +96,11 @@ fn iris(items: &[NamedNode]) -> Vec<String> {
 /// the offending predicate for `sh:closed`.
 pub(crate) fn default_message(
     shapes: &Compiled,
-    kind: &ConstraintKind,
+    constraint: &Constraint,
     path: Option<&Path>,
 ) -> String {
     use ConstraintKind as K;
-    match kind {
+    match &constraint.kind {
         K::Class(classes) => format!("Value must be an instance of {}", one_of(terms(classes))),
         K::Datatype(datatypes) => format!(
             "Value must be a valid literal of datatype {}",
@@ -223,5 +223,24 @@ pub(crate) fn default_message(
             "Another target node has the same values for {}",
             iris(properties).join(", ")
         ),
+        K::Sparql(sparql) => match &sparql.node {
+            Term::NamedNode(n) => format!(
+                "The node is reported by SPARQL constraint {}",
+                display_iri(n.as_str())
+            ),
+            _ => "The node is reported by a SPARQL constraint".to_owned(),
+        },
+        K::Component(component) => {
+            let parameters: Vec<String> = component
+                .parameters
+                .iter()
+                .map(|(name, value)| format!("{name} = {}", display_term(value)))
+                .collect();
+            format!(
+                "Value does not satisfy constraint component {} ({})",
+                display_iri(constraint.component.as_str()),
+                parameters.join(", ")
+            )
+        }
     }
 }

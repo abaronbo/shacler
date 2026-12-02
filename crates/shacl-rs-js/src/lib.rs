@@ -65,6 +65,8 @@ export interface ValidationResult {
   severity: string;
   /** Constraint component IRI. */
   sourceConstraintComponent: string;
+  /** The `sh:sparql` constraint that produced the result, or null. */
+  sourceConstraint: Term | null;
   sourceShape: Term;
   messages: { value: string; language?: string }[];
   /** True if the message was generated because the shape declares none. */
@@ -96,7 +98,7 @@ export interface Diagnostic {
  *   error in the input, or "ShaclFailure" when validation could not be
  *   carried out;
  * - `kind`: "parse", "illFormedShapesGraph", "unsupportedRecursion",
- *   "resourceLimit", "nodeExpression" or "unsupported".
+ *   "resourceLimit", "nodeExpression", "sparql" or "unsupported".
  */
 export interface ShaclError extends Error {
   kind: string;

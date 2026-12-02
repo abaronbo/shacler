@@ -30,7 +30,7 @@ pub mod rdfs {
 /// The OWL terms the engine looks at.
 pub mod owl {
     vocab!("http://www.w3.org/2002/07/owl#";
-        IMPORTS = "imports",
+        IMPORTS = "imports", VERSION_IRI = "versionIRI", ONTOLOGY = "Ontology",
     );
 }
 
@@ -91,10 +91,17 @@ pub mod sh {
         CLOSED = "closed", IGNORED_PROPERTIES = "ignoredProperties", BY_TYPES = "ByTypes",
         HAS_VALUE = "hasValue", IN = "in", ROOT_CLASS = "rootClass",
         UNIQUE_VALUES_FOR = "uniqueValuesFor",
-        // Features outside Core, detected so they are not silently ignored
-        SPARQL = "sparql", EXPRESSION = "expression", NODE_BY_EXPRESSION = "nodeByExpression",
-        RULE = "rule", TARGET = "target", CONSTRAINT_COMPONENT = "ConstraintComponent",
-        PARAMETER = "parameter",
+        // SHACL-SPARQL
+        SPARQL = "sparql", SELECT = "select", ASK = "ask", SPARQL_EXPR = "sparqlExpr",
+        PREFIXES = "prefixes", DECLARE = "declare", PREFIX = "prefix", NAMESPACE = "namespace",
+        SHAPES_GRAPH = "ShapesGraph", DATA_GRAPH = "DataGraph", RULES_GRAPH = "RulesGraph",
+        CONSTRAINT_COMPONENT = "ConstraintComponent", PARAMETER = "parameter",
+        OPTIONAL = "optional", VALIDATOR = "validator", NODE_VALIDATOR = "nodeValidator",
+        PROPERTY_VALIDATOR = "propertyValidator",
+        SPARQL_CC = "SPARQLConstraintComponent",
+        // Features that are not implemented, detected so they are not silently ignored
+        EXPRESSION = "expression", NODE_BY_EXPRESSION = "nodeByExpression",
+        RULE = "rule", TARGET = "target",
         // Node kinds
         IRI = "IRI", BLANK_NODE = "BlankNode", LITERAL = "Literal", TRIPLE_TERM = "TripleTerm",
         BLANK_NODE_OR_IRI = "BlankNodeOrIRI", BLANK_NODE_OR_LITERAL = "BlankNodeOrLiteral",

@@ -147,10 +147,35 @@ fn a_broken_target_declaration_is_not_skipped_silently() {
 
 #[test]
 fn features_outside_core_are_reported_as_unsupported() {
-    let shapes = "ex:S a sh:NodeShape ; sh:targetNode ex:a ;
-        sh:sparql [ sh:select 'SELECT $this WHERE { $this ?p ?o }' ] .";
-    let failure = run(shapes, "ex:a ex:p 1 .").unwrap_err();
-    assert_eq!(failure.kind(), FailureKind::Unsupported);
+    for feature in [
+        "sh:rule [ a sh:TripleRule ; sh:subject sh:this ; sh:predicate ex:q ; sh:object 1 ]",
+        "sh:expression [ sh:path ex:p ]",
+        "sh:targetNode [ sh:path ex:p ]",
+    ] {
+        let shapes = format!("ex:S a sh:NodeShape ; sh:targetNode ex:a ; {feature} .");
+        let failure = run(&shapes, "ex:a ex:p 1 .").unwrap_err();
+        assert_eq!(failure.kind(), FailureKind::Unsupported, "{feature}");
+    }
+}
+
+/// Built without the `sparql` feature, the engine says so instead of
+/// ignoring what it cannot check.
+#[cfg(not(feature = "sparql"))]
+#[test]
+fn without_the_sparql_feature_sparql_is_reported_as_unsupported() {
+    for feature in [
+        "sh:sparql [ sh:select 'SELECT $this WHERE { $this ?p ?o }' ]",
+        "sh:targetNode [ sh:select 'SELECT ?s WHERE { ?s ?p ?o }' ]",
+        "ex:flag true",
+    ] {
+        let shapes = format!(
+            "ex:C a sh:ConstraintComponent ; sh:parameter [ sh:path ex:flag ] ;
+                sh:validator [ sh:ask 'ASK {{ }}' ] .
+            ex:S a sh:NodeShape ; sh:targetNode ex:a ; {feature} ."
+        );
+        let failure = run(&shapes, "ex:a ex:p 1 .").unwrap_err();
+        assert_eq!(failure.kind(), FailureKind::Unsupported, "{feature}");
+    }
 }
 
 #[test]

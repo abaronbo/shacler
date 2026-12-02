@@ -1,0 +1,62 @@
+@prefix ex:   <http://example.com/> .
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+@prefix owl:  <http://www.w3.org/2002/07/owl#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+# SHACL-SPARQL: rules that Core cannot express, written as SPARQL queries.
+#
+#   shacl-rs validate --data examples/orders.ttl
+
+# Prefixes for the queries below. A query names them with sh:prefixes, or,
+# without sh:prefixes, gets the ones declared at an ontology like this one.
+ex: a owl:Ontology ;
+    sh:declare [ sh:prefix "ex" ; sh:namespace "http://example.com/"^^xsd:anyURI ] .
+
+# --- A SPARQL-based constraint ----------------------------------------------
+
+# Each solution of the query is a validation result. $this is the focus node;
+# ?value, ?path and ?message, if selected, go into the result.
+ex:OrderShape a sh:NodeShape ;
+    sh:targetClass ex:Order ;
+    sh:sparql ex:TotalMatchesLines .
+
+ex:TotalMatchesLines
+    sh:message "The total is {?value}, but the lines add up to {?sum}." ;
+    sh:select """
+        SELECT $this (ex:total AS ?path) ?value ?sum
+        WHERE {
+            $this ex:total ?value .
+            { SELECT $this (SUM(?amount) AS ?sum)
+              WHERE { $this ex:line/ex:amount ?amount }
+              GROUP BY $this }
+            FILTER (?value != ?sum)
+        }""" .
+
+# --- A SPARQL-based constraint component ------------------------------------
+
+# A reusable constraint with a parameter. Any shape that has a value for
+# ex:currency gets the constraint; the value is pre-bound to $currency.
+ex:CurrencyComponent a sh:ConstraintComponent ;
+    sh:parameter [ sh:path ex:currency ] ;
+    sh:validator [
+        a sh:SPARQLAskValidator ;
+        sh:message "The amount must be in {$currency}." ;
+        # True for a value node that conforms.
+        sh:ask "ASK { $value ex:unit $currency }" ;
+    ] .
+
+ex:LineShape a sh:NodeShape ;
+    sh:targetObjectsOf ex:line ;
+    ex:currency ex:EUR .
+
+# --- Data -------------------------------------------------------------------
+
+ex:order1 a ex:Order ;
+    ex:total 30 ;
+    ex:line [ ex:amount 10 ; ex:unit ex:EUR ] ,
+            [ ex:amount 20 ; ex:unit ex:EUR ] .
+
+ex:order2 a ex:Order ;
+    ex:total 50 ;
+    ex:line [ ex:amount 10 ; ex:unit ex:EUR ] ,
+            [ ex:amount 25 ; ex:unit ex:USD ] .

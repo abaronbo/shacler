@@ -3,7 +3,9 @@
 //! This is the only module that names `oxrdf`. Everything else imports terms
 //! and [`Graph`] from here, takes predicates as plain IRI strings, and never
 //! sees oxrdf's borrowed `*Ref` types. That keeps the planned oxrdf 0.6
-//! upgrade (which removes those types) local to this file.
+//! upgrade (which removes those types) local to this file. For the same
+//! reason the adapter that lets SPARQL queries read a [`Graph`] lives here,
+//! in [`query`].
 
 use std::collections::HashSet;
 use std::fmt;
@@ -280,6 +282,204 @@ impl IntoIterator for TermSet {
     type IntoIter = std::vec::IntoIter<Term>;
     fn into_iter(self) -> Self::IntoIter {
         self.items.into_iter()
+    }
+}
+
+/// The view of a [`Graph`] that SPARQL queries run against.
+///
+/// SPARQL has no syntax for "this particular blank node", but SHACL has to
+/// pre-bind blank focus nodes. So a blank node is written into a query as an
+/// IRI in a reserved namespace ([`skolem_iri`]), and this view turns such an
+/// IRI back into the blank node when the evaluator asks for the term. Inside
+/// the evaluator the term is the blank node itself, so `isBlank`, `sameTerm`
+/// and joins against the data behave as they should.
+#[cfg(feature = "sparql")]
+pub(crate) mod query {
+    use std::convert::Infallible;
+    use std::hash::{Hash, Hasher};
+
+    use oxrdf::{
+        BlankNode, Dataset, GraphNameRef, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef,
+        QuadRef, Term, TermRef, Triple,
+    };
+    use spareval::{InternalQuad, QueryableDataset};
+
+    use super::Graph;
+
+    /// Namespace of the IRIs that stand for blank nodes inside a query.
+    const SKOLEM: &str = "urn:x-shacl-rs:bnode:";
+
+    /// The IRI that stands for a blank node inside a query.
+    pub(crate) fn skolem_iri(node: &BlankNode) -> NamedNode {
+        NamedNode::new_unchecked(format!("{SKOLEM}{}", node.as_str()))
+    }
+
+    /// The blank node a reserved IRI stands for; any other IRI is itself.
+    fn unskolemize_iri(iri: NamedNode) -> NamedOrBlankNode {
+        match iri.as_str().strip_prefix(SKOLEM) {
+            Some(id) => NamedOrBlankNode::BlankNode(BlankNode::new_unchecked(id)),
+            None => NamedOrBlankNode::NamedNode(iri),
+        }
+    }
+
+    /// Turns the reserved IRIs in a term back into blank nodes.
+    fn unskolemize(term: Term) -> Term {
+        match term {
+            Term::NamedNode(iri) => unskolemize_iri(iri).into(),
+            Term::Triple(triple) => {
+                let Triple {
+                    subject,
+                    predicate,
+                    object,
+                } = *triple;
+                let subject = match subject {
+                    NamedOrBlankNode::NamedNode(iri) => unskolemize_iri(iri),
+                    blank => blank,
+                };
+                Term::Triple(Box::new(Triple::new(
+                    subject,
+                    predicate,
+                    unskolemize(object),
+                )))
+            }
+            other => other,
+        }
+    }
+
+    /// A term as the query evaluator holds it: borrowed from the graph where
+    /// possible.
+    #[derive(Clone)]
+    pub(crate) enum QueryTerm<'a> {
+        Owned(Term),
+        Borrowed(TermRef<'a>),
+    }
+
+    impl QueryTerm<'_> {
+        fn as_ref(&self) -> TermRef<'_> {
+            match self {
+                Self::Owned(term) => term.as_ref(),
+                Self::Borrowed(term) => *term,
+            }
+        }
+    }
+
+    impl PartialEq for QueryTerm<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.as_ref() == other.as_ref()
+        }
+    }
+
+    impl Eq for QueryTerm<'_> {}
+
+    impl Hash for QueryTerm<'_> {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.as_ref().hash(state);
+        }
+    }
+
+    /// A graph as a SPARQL dataset: its triples are the default graph, and
+    /// there are no named graphs.
+    #[derive(Clone, Copy)]
+    pub(crate) struct QueryDataset<'a>(&'a Dataset);
+
+    impl Graph {
+        /// The graph as a SPARQL dataset.
+        pub(crate) fn query_dataset(&self) -> QueryDataset<'_> {
+            QueryDataset(&self.ds)
+        }
+    }
+
+    type Quads<'a> = Box<dyn Iterator<Item = Result<InternalQuad<QueryTerm<'a>>, Infallible>> + 'a>;
+
+    #[expect(clippy::unnecessary_wraps)]
+    fn internal(quad: QuadRef<'_>) -> Result<InternalQuad<QueryTerm<'_>>, Infallible> {
+        Ok(InternalQuad {
+            subject: QueryTerm::Borrowed(quad.subject.into()),
+            predicate: QueryTerm::Borrowed(quad.predicate.into()),
+            object: QueryTerm::Borrowed(quad.object),
+            graph_name: None,
+        })
+    }
+
+    impl<'a> QueryableDataset<'a> for QueryDataset<'a> {
+        type InternalTerm = QueryTerm<'a>;
+        type Error = Infallible;
+
+        fn internal_quads_for_pattern(
+            &self,
+            subject: Option<&QueryTerm<'a>>,
+            predicate: Option<&QueryTerm<'a>>,
+            object: Option<&QueryTerm<'a>>,
+            graph_name: Option<Option<&QueryTerm<'a>>>,
+        ) -> impl Iterator<Item = Result<InternalQuad<QueryTerm<'a>>, Infallible>> + use<'a>
+        {
+            let dataset: &'a Dataset = self.0;
+            let nothing = || -> Quads<'a> { Box::new(std::iter::empty()) };
+            // Everything is in the default graph.
+            if graph_name != Some(None) {
+                return nothing();
+            }
+            let default = |quad: &QuadRef<'_>| quad.graph_name == GraphNameRef::DefaultGraph;
+            // A predicate is always an IRI.
+            let predicate = match predicate.map(QueryTerm::as_ref) {
+                None => None,
+                Some(TermRef::NamedNode(p)) => Some(p.into_owned()),
+                Some(_) => return nothing(),
+            };
+            if let Some(subject) = subject {
+                let subject = match subject.as_ref() {
+                    TermRef::NamedNode(s) => NamedOrBlankNodeRef::NamedNode(s),
+                    TermRef::BlankNode(s) => NamedOrBlankNodeRef::BlankNode(s),
+                    _ => return nothing(),
+                };
+                let object = object.cloned();
+                let quads: Quads<'a> = Box::new(
+                    dataset
+                        .quads_for_subject(subject)
+                        .filter(move |quad| {
+                            default(quad)
+                                && predicate
+                                    .as_ref()
+                                    .is_none_or(|p| p.as_ref() == quad.predicate)
+                                && object.as_ref().is_none_or(|o| o.as_ref() == quad.object)
+                        })
+                        .map(internal),
+                );
+                quads
+            } else if let Some(object) = object {
+                Box::new(
+                    dataset
+                        .quads_for_object(object.as_ref())
+                        .filter(move |quad| {
+                            default(quad)
+                                && predicate
+                                    .as_ref()
+                                    .is_none_or(|p| p.as_ref() == quad.predicate)
+                        })
+                        .map(internal),
+                )
+            } else if let Some(predicate) = predicate {
+                Box::new(
+                    dataset
+                        .quads_for_predicate(predicate.as_ref())
+                        .filter(default)
+                        .map(internal),
+                )
+            } else {
+                Box::new(dataset.iter().filter(default).map(internal))
+            }
+        }
+
+        fn internalize_term(&self, term: Term) -> Result<QueryTerm<'a>, Infallible> {
+            Ok(QueryTerm::Owned(unskolemize(term)))
+        }
+
+        fn externalize_term(&self, term: QueryTerm<'a>) -> Result<Term, Infallible> {
+            Ok(match term {
+                QueryTerm::Owned(term) => term,
+                QueryTerm::Borrowed(term) => term.into_owned(),
+            })
+        }
     }
 }
 

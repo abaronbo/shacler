@@ -10,18 +10,46 @@ use regex::Regex;
 
 use crate::path::Path;
 use crate::rdf::{Graph, Literal, NamedNode, Term};
+use crate::sparql::Query;
 
 /// Index of a shape in [`Compiled::shapes`].
 pub(crate) type ShapeId = usize;
 
 /// A node expression.
 ///
-/// SHACL Core only has constants; the function library of the Node
-/// Expressions document will add variants here.
+/// SHACL Core only has constants and SHACL-SPARQL adds the two query-based
+/// expressions; the function library of the Node Expressions document will
+/// add more variants here.
 #[derive(Clone, Debug)]
 pub(crate) enum Expr {
     /// An IRI, literal or triple term that evaluates to itself.
     Constant(Term),
+    /// `sh:select` or `sh:sparqlExpr`: the bindings of the only variable the
+    /// query projects, with the focus node pre-bound to `$this`.
+    Select(Box<Query>),
+}
+
+/// The value of `sh:sparql`: a SPARQL-based constraint.
+#[derive(Clone, Debug)]
+pub(crate) struct SparqlConstraint {
+    /// The constraint's node in the shapes graph, for `sh:sourceConstraint`.
+    pub node: Term,
+    /// The `sh:select` query, with `$PATH` already replaced for a property
+    /// shape.
+    pub query: Query,
+}
+
+/// A constraint of a SPARQL-based constraint component: the parameter values
+/// a shape gives, and the validator chosen for the shape.
+#[derive(Clone, Debug)]
+pub(crate) struct ComponentConstraint {
+    /// Parameter name and value, for the parameters the shape has.
+    pub parameters: Vec<(String, Term)>,
+    /// The validator's query, with `$PATH` already replaced.
+    pub query: Query,
+    /// True for an ASK-based validator, which runs once per value node and
+    /// reports the value nodes for which the answer is false.
+    pub ask: bool,
 }
 
 /// A target declaration of a shape.
@@ -78,7 +106,7 @@ pub(crate) struct Shape {
 #[derive(Clone, Debug)]
 pub(crate) struct Constraint {
     /// IRI of the constraint component.
-    pub component: &'static str,
+    pub component: NamedNode,
     pub kind: ConstraintKind,
     pub severity: Option<NamedNode>,
     pub messages: Vec<Literal>,
@@ -174,6 +202,8 @@ pub(crate) enum ConstraintKind {
     In(Vec<Term>),
     RootClass(Vec<Term>),
     UniqueValuesFor(Vec<NamedNode>),
+    Sparql(Box<SparqlConstraint>),
+    Component(Box<ComponentConstraint>),
 }
 
 impl ConstraintKind {
@@ -195,6 +225,11 @@ impl ConstraintKind {
                 | Self::Reifier { .. }
                 | Self::UniqueValuesFor(_)
         )
+    }
+
+    /// True for the components whose validator runs a SPARQL query.
+    pub fn runs_query(&self) -> bool {
+        matches!(self, Self::Sparql(_) | Self::Component(_))
     }
 }
 

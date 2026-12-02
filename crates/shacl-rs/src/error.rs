@@ -15,6 +15,9 @@ pub enum FailureKind {
     ResourceLimit,
     /// A node expression could not be evaluated.
     NodeExpression,
+    /// A SPARQL query could not be evaluated, or one of its solutions binds
+    /// `?failure` to true.
+    Sparql,
     /// The shapes graph uses a feature this engine does not implement yet.
     Unsupported,
 }
@@ -22,13 +25,14 @@ pub enum FailureKind {
 impl FailureKind {
     /// A stable identifier for the kind, for bindings and machine-readable
     /// output: `illFormedShapesGraph`, `unsupportedRecursion`,
-    /// `resourceLimit`, `nodeExpression` or `unsupported`.
+    /// `resourceLimit`, `nodeExpression`, `sparql` or `unsupported`.
     pub fn code(self) -> &'static str {
         match self {
             Self::IllFormedShapesGraph => "illFormedShapesGraph",
             Self::UnsupportedRecursion => "unsupportedRecursion",
             Self::ResourceLimit => "resourceLimit",
             Self::NodeExpression => "nodeExpression",
+            Self::Sparql => "sparql",
             Self::Unsupported => "unsupported",
         }
     }
@@ -41,6 +45,7 @@ impl fmt::Display for FailureKind {
             Self::UnsupportedRecursion => "unsupported recursion",
             Self::ResourceLimit => "resource limit reached",
             Self::NodeExpression => "node expression failure",
+            Self::Sparql => "SPARQL failure",
             Self::Unsupported => "unsupported feature",
         })
     }

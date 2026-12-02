@@ -11,7 +11,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use shacl_rs::message::{display_iri, display_term};
 use shacl_rs::rdf::named;
 use shacl_rs::vocab::sh;
-use shacl_rs::{Graph, NamedNode, Options, Shapes, ValidationReport, ValidationResult, io};
+use shacl_rs::{Graph, NamedNode, Options, Shapes, Term, ValidationReport, ValidationResult, io};
 
 #[derive(Parser)]
 #[command(name = "shacl-rs", version, about = "A SHACL 1.2 validator")]
@@ -218,18 +218,21 @@ fn text_result(out: &mut String, result: &ValidationResult, level: usize) {
         let _ = writeln!(out, "{indent}  {}", message.value());
     }
     if let Some(value) = &result.value {
-        let _ = writeln!(out, "{indent}  value:     {}", display_term(value));
+        let _ = writeln!(out, "{indent}  value:      {}", display_term(value));
     }
     let _ = writeln!(
         out,
-        "{indent}  component: {}",
+        "{indent}  component:  {}",
         display_iri(result.source_constraint_component.as_str())
     );
-    // A blank-node label says nothing about an inline shape.
+    // A blank-node label says nothing about an inline constraint or shape.
+    if let Some(constraint @ Term::NamedNode(_)) = &result.source_constraint {
+        let _ = writeln!(out, "{indent}  constraint: {}", display_term(constraint));
+    }
     if result.source_shape.is_named_node() {
         let _ = writeln!(
             out,
-            "{indent}  shape:     {}",
+            "{indent}  shape:      {}",
             display_term(&result.source_shape)
         );
     }

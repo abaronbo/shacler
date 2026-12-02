@@ -13,8 +13,8 @@ SHACL 1.2 is still a set of W3C Working Drafts, so this tracks a moving target.
 | Part of SHACL 1.2 | State |
 | --- | --- |
 | Core | Implemented. Passes all 174 Core tests of the W3C test suite. |
-| SHACL-SPARQL | Not implemented yet |
-| Node expressions (beyond constants) | Not implemented yet |
+| SHACL-SPARQL | Implemented: `sh:sparql` constraints, SPARQL-based constraint components, and the node expressions `sh:select` and `sh:sparqlExpr`. Passes 94 of the suite's 99 SPARQL tests; the other 5 need SPARQL functions declared through node expressions. |
+| Node expressions (beyond constants and the two SPARQL ones) | Not implemented yet |
 | Inference rules, UI ordering | Not implemented yet |
 
 Shapes that use a part that is not implemented are reported as a failure
@@ -29,6 +29,7 @@ and the suite commit they were measured against.
 cargo install --path crates/shacl-rs-cli
 
 shacl-rs validate --data examples/people.ttl
+shacl-rs validate --data examples/orders.ttl          # SHACL-SPARQL
 shacl-rs validate --data data.ttl --shapes shapes.ttl
 shacl-rs validate --data data.ttl --shapes shapes.ttl --format turtle   # or json
 shacl-rs validate --data data.ttl --shapes shapes.ttl --allow-severity warning info
@@ -85,7 +86,7 @@ shapes.validate(dataTurtle, { allowSeverity: ["warning"] });
 
 Errors are thrown as `ShaclParseError` (bad input text) or `ShaclFailure`
 (validation could not be carried out), each with a `kind`. The module is about
-2.1 MB, 0.6 MB gzipped.
+4.7 MB, 1.2 MB gzipped; a little over half of that is the SPARQL engine.
 
 ## Python
 
@@ -110,8 +111,8 @@ Errors are raised as `shacl_rs.ParseError` (a `ValueError`) or
 
 Results have the same structure in the JSON report, in JavaScript and in
 Python: `focusNode`, `resultPath`, `value`, `severity`,
-`sourceConstraintComponent`, `sourceShape`, `messages`, `generatedMessage` and
-`details`.
+`sourceConstraintComponent`, `sourceConstraint`, `sourceShape`, `messages`,
+`generatedMessage` and `details`.
 
 ## Layout
 
@@ -130,7 +131,9 @@ Inside the engine, a shapes graph is compiled once into an immutable model
 (`compile.rs`, `ir.rs`). A validation run (`validate/`) resolves targets,
 checks conditions, computes value nodes and calls one validator per constraint
 component. Reports are plain data first (`report.rs`); RDF and JSON are
-serialisation steps. `rdf.rs` is the only module that names the `oxrdf` crate.
+serialisation steps. `rdf.rs` is the only module that names the `oxrdf` crate,
+and `sparql.rs` (with the dataset adapter in `rdf.rs`) the only one that names
+the SPARQL crates `spargebra` and `spareval`.
 
 ## Development
 
@@ -156,6 +159,37 @@ The `oxrdf` family of crates is pinned to exact versions in the root
 together. `cargo build --workspace` builds the Python binding crate too, which
 needs a Python 3 installation to link against.
 
+## SHACL-SPARQL
+
+Queries run on the [Oxigraph](https://github.com/oxigraph/oxigraph) SPARQL
+crates, over the data graph as the default graph. `examples/orders.ttl` shows
+a constraint and a constraint component.
+
+- **Pre-binding.** `$this`, `$value` (in ASK validators) and component
+  parameters are pre-bound as the specification defines it, by *values
+  insertion*: every basic graph pattern, path pattern and `GRAPH ?var` of the
+  query is joined with a one-row table of the pre-bound variables. So a
+  pre-bound variable is visible inside `OPTIONAL`, `EXISTS`, `UNION` branches
+  and sub-selects, including before their `LIMIT` and `GROUP BY`.
+- **Blank nodes and triple terms** can be focus nodes and are pre-bound as the
+  very nodes of the data graph.
+- **Results.** The focus node is always the node being validated. `sh:value`
+  is `?value`, or the focus node in a node shape; `sh:resultPath` is `?path`
+  if it is an IRI, otherwise the shape's path; the message is `?message`, or
+  the messages declared for the constraint with `{?var}` and `{$var}` filled
+  in. Results of `sh:sparql` carry `sh:sourceConstraint`. A solution with
+  `?failure` bound to true is a failure.
+- **Refused queries.** A query with `MINUS`, with `VALUES` or `AS` on a
+  pre-bound variable, with `SERVICE`, or with `$PATH` anywhere but in
+  predicate position makes its shape ill-formed, as does a query that does not
+  parse. `FROM`, and calls to functions other than the built-in ones and the
+  XSD casts, are reported as unsupported.
+- **Not implemented.** Result annotations (`sh:resultAnnotation`, optional in
+  the specification) and SPARQL functions declared in a shapes graph.
+- **Without SPARQL.** The engine crate has a cargo feature `sparql`, on by
+  default. Built with `default-features = false` it has no SPARQL
+  dependencies, and reports shapes that need SPARQL as unsupported.
+
 ## Design notes
 
 - **Messages.** A result carries the `sh:message` values its shape declares.
@@ -180,9 +214,9 @@ needs a Python 3 installation to link against.
 - **Regular expressions.** `sh:pattern` uses the `regex` crate, which is not
   identical to XPath regular expressions: back-references and character-class
   subtraction are not available.
-- **Order.** Results are sorted (focus node, path, component, value, shape), so
-  the same input gives the same report. Blank-node labels of parsed files are
-  random per parse, so they differ between runs.
+- **Order.** Results are sorted (focus node, path, component, value, shape,
+  SPARQL constraint), so the same input gives the same report. Blank-node
+  labels of parsed files are random per parse, so they differ between runs.
 
 ## Licence
 

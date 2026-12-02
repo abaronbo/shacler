@@ -117,10 +117,15 @@ class Api(unittest.TestCase):
             shapes.validate(GOOD)
         self.assertEqual(caught.exception.kind, "illFormedShapesGraph")
 
-        sparql = PREFIXES + 'ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:sparql [ sh:select "SELECT $this WHERE {}" ] .'
+        rule = PREFIXES + "ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:rule [ a sh:TripleRule ] ."
         with self.assertRaises(shacl_rs.ShaclFailure) as caught:
-            shacl_rs.validate(GOOD, sparql)
+            shacl_rs.validate(GOOD, rule)
         self.assertEqual(caught.exception.kind, "unsupported")
+
+        failing = PREFIXES + 'ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:sparql [ sh:select "SELECT $this (true AS ?failure) WHERE {}" ] .'
+        with self.assertRaises(shacl_rs.ShaclFailure) as caught:
+            shacl_rs.validate(GOOD, failing)
+        self.assertEqual(caught.exception.kind, "sparql")
 
         with self.assertRaises(ValueError):
             shacl_rs.validate(GOOD, SHAPES, data_format="xml")
@@ -128,6 +133,24 @@ class Api(unittest.TestCase):
             shacl_rs.validate(GOOD, SHAPES, allow_severity=["fatal"])
         with self.assertRaises(TypeError):
             shacl_rs.validate(GOOD, 42)
+
+    def test_sparql_constraints(self):
+        shapes = PREFIXES + """
+ex:NeedsCity a sh:NodeShape ; sh:targetObjectsOf ex:address ; sh:sparql ex:CityRule .
+ex:CityRule sh:message "No city on {$this}" ;
+  sh:select "SELECT $this WHERE { FILTER NOT EXISTS { $this <http://ex/city> ?city } }" .
+"""
+        self.assertTrue(shacl_rs.validate(GOOD, shapes).conforms)
+        data = PREFIXES + 'ex:a ex:address [ ex:street "S" ] , [ ex:city "X" ] , ex:home .'
+        report = shacl_rs.validate(data, shapes)
+        self.assertEqual(len(report), 2)
+        for result in report.results:
+            self.assertEqual(result["sourceConstraint"], {"type": "iri", "value": "http://ex/CityRule"})
+            self.assertEqual(result["sourceConstraintComponent"], SH + "SPARQLConstraintComponent")
+            self.assertEqual(result["value"], result["focusNode"])
+            self.assertTrue(result["messages"][0]["value"].startswith("No city on "))
+        self.assertEqual(sorted(r["focusNode"]["type"] for r in report.results), ["bnode", "iri"])
+        self.assertIn("sh:sourceConstraint <http://ex/CityRule>", report.to_turtle())
 
     def test_threads(self):
         # Validation releases the GIL and shares compiled shapes between threads.

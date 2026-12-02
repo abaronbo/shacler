@@ -31,6 +31,11 @@ pub mod message;
 pub mod path;
 pub mod rdf;
 pub mod report;
+#[cfg(feature = "sparql")]
+mod sparql;
+#[cfg(not(feature = "sparql"))]
+#[path = "sparql_off.rs"]
+mod sparql;
 mod validate;
 pub mod vocab;
 

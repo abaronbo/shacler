@@ -107,12 +107,37 @@ test("errors are typed", () => {
   assert.equal(failure.name, "ShaclFailure");
   assert.equal(failure.kind, "illFormedShapesGraph");
 
-  const sparql = `${PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:sparql [ sh:select "SELECT $this WHERE {}" ] .`;
-  assert.equal(thrown(() => shacl.validate(GOOD, sparql)).kind, "unsupported");
+  const rule = `${PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:rule [ a sh:TripleRule ] .`;
+  assert.equal(thrown(() => shacl.validate(GOOD, rule)).kind, "unsupported");
+
+  const failing = `${PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:sparql [ sh:select "SELECT $this (true AS ?failure) WHERE {}" ] .`;
+  assert.equal(thrown(() => shacl.validate(GOOD, failing)).kind, "sparql");
 
   assert.ok(thrown(() => shacl.validate(GOOD, SHAPES, { dataFormat: "xml" })) instanceof TypeError);
   assert.ok(thrown(() => shacl.validate(GOOD, SHAPES, { details: "yes" })) instanceof TypeError);
   assert.ok(thrown(() => shacl.validate(GOOD, SHAPES, { allowSeverity: ["fatal"] })) instanceof TypeError);
+});
+
+test("SPARQL constraints run, with blank focus nodes and the clock", () => {
+  const shapes = `${PREFIXES}
+ex:NeedsCity a sh:NodeShape ; sh:targetObjectsOf ex:address ; sh:sparql ex:CityRule .
+ex:CityRule sh:message "No city on {$this} (checked in {?year})" ;
+  sh:select """SELECT $this ?year WHERE {
+    FILTER NOT EXISTS { $this <http://ex/city> ?city }
+    BIND (YEAR(NOW()) AS ?year)
+  }""" .`;
+  assert.equal(shacl.validate(GOOD, shapes).conforms, true);
+  const data = `${PREFIXES} ex:a ex:address [ ex:street "S" ] , [ ex:city "X" ] , ex:home .`;
+  const report = shacl.validate(data, shapes);
+  assert.equal(report.results.length, 2);
+  for (const result of report.results) {
+    assert.deepEqual(result.sourceConstraint, { type: "iri", value: "http://ex/CityRule" });
+    assert.equal(result.sourceConstraintComponent, "http://www.w3.org/ns/shacl#SPARQLConstraintComponent");
+    assert.deepEqual(result.value, result.focusNode);
+    assert.match(result.messages[0].value, /^No city on .+ \(checked in 2\d{3}\)$/);
+  }
+  assert.deepEqual(report.results.map((r) => r.focusNode.type).sort(), ["bnode", "iri"]);
+  assert.match(report.turtle, /sh:sourceConstraint <http:\/\/ex\/CityRule>/);
 });
 
 // Blank-node labels are random per parse, so they are masked before

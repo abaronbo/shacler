@@ -84,6 +84,27 @@ fn separate_shapes_file() {
 }
 
 #[test]
+fn sparql_constraints_and_components_are_validated() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/orders.ttl");
+    let output = run(&["validate", "--data", file.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = stdout(&output);
+    assert!(text.starts_with("Conforms: false (2 results)"), "{text}");
+    assert!(
+        text.contains("The total is 50, but the lines add up to 35."),
+        "{text}"
+    );
+    assert!(
+        text.contains("constraint: <http://example.com/TotalMatchesLines>"),
+        "{text}"
+    );
+    assert!(
+        text.contains("component:  <http://example.com/CurrencyComponent>"),
+        "{text}"
+    );
+}
+
+#[test]
 fn problems_exit_with_2() {
     let output = run(&["validate", "--data", "/no/such/file.ttl"]);
     assert_eq!(output.status.code(), Some(2));

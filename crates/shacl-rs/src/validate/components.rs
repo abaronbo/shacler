@@ -36,6 +36,8 @@ impl Run<'_> {
     pub(super) fn execute(&mut self, cx: &Context<'_>, sink: &mut Sink<'_>) -> Check {
         if cx.constraint.kind.refers_to_shapes() {
             self.execute_shape_based(cx, sink)
+        } else if cx.constraint.kind.runs_query() {
+            self.execute_query(cx, sink)
         } else {
             self.execute_local(cx, sink);
             Ok(())
@@ -483,7 +485,8 @@ impl Run<'_> {
                 let supers = self.superclasses(v);
                 classes.iter().any(|c| supers.contains(c))
             }),
-            // Everything else is handled by `execute_shape_based`.
+            // Everything else is handled by `execute_shape_based` or
+            // `execute_query`.
             _ => {}
         }
     }

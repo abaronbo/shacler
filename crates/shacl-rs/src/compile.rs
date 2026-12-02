@@ -4,6 +4,8 @@
 //! not anything refers to it. Syntax errors do not abort compilation: they
 //! are recorded on the shape and become a failure when the shape is used.
 
+mod sparql;
+
 use std::collections::{HashMap, HashSet};
 
 use regex::RegexBuilder;
@@ -90,11 +92,10 @@ const SHAPE_PARAMETERS: [&str; 9] = [
 /// Parameters whose value is a list of shapes.
 const SHAPE_LIST_PARAMETERS: [&str; 3] = [sh::AND, sh::OR, sh::XONE];
 
-/// Shape properties that belong to parts of SHACL 1.2 outside Core. A shape
-/// that uses one is reported as unsupported rather than validated as if the
-/// property were absent.
-const UNSUPPORTED: [(&str, &str); 5] = [
-    (sh::SPARQL, "SPARQL-based constraints (sh:sparql)"),
+/// Shape properties that belong to parts of SHACL 1.2 that are not
+/// implemented. A shape that uses one is reported as unsupported rather than
+/// validated as if the property were absent.
+const UNSUPPORTED: [(&str, &str); 4] = [
     (sh::EXPRESSION, "expression constraints (sh:expression)"),
     (sh::NODE_BY_EXPRESSION, "sh:nodeByExpression"),
     (sh::RULE, "inference rules (sh:rule)"),
@@ -138,6 +139,16 @@ pub(crate) fn compile(graph: &Graph) -> Compiled {
     for predicate in TARGET_PREDICATES.iter().chain(&PARAMETERS) {
         nodes.extend(graph.with_predicate(predicate).into_iter().map(|(s, _)| s));
     }
+    // The parameters of SHACL-SPARQL: sh:sparql, and those of the constraint
+    // components declared in the shapes graph itself.
+    let prefixes = sparql::Prefixes::new(graph);
+    let components = sparql::components(graph, &prefixes);
+    let custom_parameters = components
+        .iter()
+        .flat_map(|c| c.parameters.iter().map(|p| p.path.as_str()));
+    for predicate in std::iter::once(sh::SPARQL).chain(custom_parameters) {
+        nodes.extend(graph.with_predicate(predicate).into_iter().map(|(s, _)| s));
+    }
     for predicate in SHAPE_PARAMETERS {
         nodes.extend(
             graph
@@ -167,25 +178,14 @@ pub(crate) fn compile(graph: &Graph) -> Compiled {
         .map(|(id, node)| (node.clone(), id))
         .collect();
 
-    // Parameters of constraint components declared in the shapes graph itself.
-    let mut custom_parameters = HashSet::new();
-    for (_, parameter) in graph.with_predicate(sh::PARAMETER) {
-        for path in graph.objects(&parameter, sh::PATH) {
-            if let Term::NamedNode(p) = path {
-                if !PARAMETERS.contains(&p.as_str()) {
-                    custom_parameters.insert(p.into_string());
-                }
-            }
-        }
-    }
-
     let context = Context {
         graph,
         by_node: &by_node,
         node_shape_types: &node_shape_types,
         property_shape_types: &property_shape_types,
         class_types: &class_types,
-        custom_parameters: &custom_parameters,
+        prefixes: &prefixes,
+        components: &components,
     };
     let shapes = nodes.iter().map(|node| context.shape(node)).collect();
     Compiled {
@@ -203,7 +203,8 @@ struct Context<'a> {
     node_shape_types: &'a HashSet<Term>,
     property_shape_types: &'a HashSet<Term>,
     class_types: &'a HashSet<Term>,
-    custom_parameters: &'a HashSet<String>,
+    prefixes: &'a sparql::Prefixes<'a>,
+    components: &'a [sparql::Component],
 }
 
 impl Context<'_> {
@@ -361,9 +362,13 @@ impl Builder<'_> {
 
     /// A node expression. IRIs, literals and triple terms are constants. A
     /// blank node is a function call if it has triples of its own in the
-    /// shapes graph (not implemented yet), and otherwise stands for itself.
+    /// shapes graph, and otherwise stands for itself. Of the functions, only
+    /// the two SPARQL-based ones are implemented.
     fn expression(&mut self, predicate: &str, value: &Term) -> Option<Expr> {
         if value.is_blank_node() && !self.context.graph.outgoing(value).is_empty() {
+            if self.is_query_expression(value) {
+                return self.query_expression(predicate, value);
+            }
             self.unsupported.get_or_insert_with(|| {
                 format!(
                     "{} uses a node expression other than a constant",
@@ -417,7 +422,7 @@ impl Builder<'_> {
     fn push(&mut self, component: &'static str, kind: ConstraintKind, triples: &[(&str, &Term)]) {
         let meta = self.meta(triples);
         self.constraints.push(Constraint {
-            component,
+            component: named(component),
             kind,
             severity: meta.severity,
             messages: meta.messages,
@@ -540,20 +545,10 @@ impl Builder<'_> {
                     .get_or_insert_with(|| format!("{what} are not implemented"));
             }
         }
-        if let Some(parameter) = self
-            .properties
-            .keys()
-            .find(|p| context.custom_parameters.contains(*p))
-        {
-            let parameter = parameter.clone();
-            self.unsupported.get_or_insert_with(|| {
-                format!(
-                    "custom constraint components (parameter <{parameter}>) are not implemented"
-                )
-            });
-        }
 
         self.constraints(is_property_shape);
+        self.sparql_constraints();
+        self.component_constraints(is_property_shape);
 
         let problem = match (self.unsupported.take(), self.ill_formed.take()) {
             (Some(message), _) => Some(Problem::Unsupported(message)),

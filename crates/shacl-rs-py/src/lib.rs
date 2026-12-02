@@ -17,7 +17,7 @@ pyo3::create_exception!(
     PyException,
     "Validation could not be carried out, so there is no report.\n\n\
      The `kind` attribute is one of 'illFormedShapesGraph', 'unsupportedRecursion',\n\
-     'resourceLimit', 'nodeExpression' or 'unsupported'."
+     'resourceLimit', 'nodeExpression', 'sparql' or 'unsupported'."
 );
 pyo3::create_exception!(
     shacl_rs,

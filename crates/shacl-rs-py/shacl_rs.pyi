@@ -12,7 +12,7 @@ class ShaclFailure(Exception):
 
     kind: str
     """'illFormedShapesGraph', 'unsupportedRecursion', 'resourceLimit',
-    'nodeExpression' or 'unsupported'."""
+    'nodeExpression', 'sparql' or 'unsupported'."""
 
 class ParseError(ValueError):
     """The data or shapes text is not valid."""
@@ -30,8 +30,8 @@ class Report:
     @property
     def results(self) -> list[dict[str, Any]]:
         """The results. Each is a dict with focusNode, resultPath, value,
-        severity, sourceConstraintComponent, sourceShape, messages,
-        generatedMessage and details (nested results)."""
+        severity, sourceConstraintComponent, sourceConstraint, sourceShape,
+        messages, generatedMessage and details (nested results)."""
     def to_dict(self) -> dict[str, Any]: ...
     def to_json(self) -> str: ...
     def to_turtle(self) -> str: ...
