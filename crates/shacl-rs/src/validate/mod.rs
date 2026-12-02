@@ -9,8 +9,9 @@ use crate::Options;
 use crate::error::{Failure, FailureKind};
 use crate::ir::{Compiled, Constraint, Expr, Problem, Shape, ShapeId, Target};
 use crate::literal;
+use crate::message::default_message;
 use crate::path::Path;
-use crate::rdf::{Graph, NamedNode, Term, TermSet, named};
+use crate::rdf::{Graph, Literal, NamedNode, Term, TermSet, named};
 use crate::report::{ValidationReport, ValidationResult};
 use crate::vocab::{rdf, rdfs, sh};
 
@@ -27,6 +28,11 @@ pub(crate) enum Sink<'r> {
 }
 
 impl Sink<'_> {
+    /// True if results are being kept, not just tested for.
+    fn collecting(&self) -> bool {
+        matches!(self, Sink::Collect(_))
+    }
+
     /// True if nothing more needs to be computed for this sink.
     fn done(&self) -> bool {
         matches!(self, Sink::Probe { violated: true })
@@ -62,6 +68,10 @@ pub(crate) struct Run<'a> {
     /// Nodes that declare their shape with `sh:shape` in the data graph.
     explicit_targets: HashMap<ShapeId, Vec<Term>>,
     superclasses: HashMap<Term, Rc<HashSet<Term>>>,
+    /// How many levels of `sh:detail` are being collected right now.
+    detail_level: usize,
+    /// The (shape, node) pairs whose details are being collected.
+    detail_active: HashSet<(ShapeId, Term)>,
     unique_values: HashMap<(ShapeId, usize), Rc<components::UniqueIndex>>,
 }
 
@@ -147,6 +157,8 @@ impl<'a> Run<'a> {
             targets_in_progress: HashSet::new(),
             explicit_targets,
             superclasses: HashMap::new(),
+            detail_level: 0,
+            detail_active: HashSet::new(),
             unique_values: HashMap::new(),
         }
     }
@@ -413,7 +425,35 @@ impl<'a> Run<'a> {
         Ok(values)
     }
 
+    /// The results that explain why `node` does not conform to a shape, for
+    /// `sh:detail`.
+    ///
+    /// Details are an explanation, not part of the verdict: they are only
+    /// collected when a report is being built, they stop at
+    /// `Options::detail_depth` levels and at a (shape, node) pair that is
+    /// already being explained, and a failure while collecting them just
+    /// leaves them out.
+    fn details(&mut self, sink: &Sink<'_>, shape: ShapeId, node: &Term) -> Vec<ValidationResult> {
+        if !sink.collecting() || self.detail_level >= self.options.detail_depth {
+            return Vec::new();
+        }
+        let key = (shape, node.clone());
+        if !self.detail_active.insert(key.clone()) {
+            return Vec::new();
+        }
+        self.detail_level += 1;
+        let mut details = Vec::new();
+        let outcome = self.validate_shape(shape, node, &mut Sink::Collect(&mut details));
+        self.detail_level -= 1;
+        self.detail_active.remove(&key);
+        match outcome {
+            Ok(()) => details,
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// Reports a validation result for a constraint.
+    #[allow(clippy::too_many_arguments)]
     fn emit(
         &self,
         sink: &mut Sink<'_>,
@@ -422,6 +462,7 @@ impl<'a> Run<'a> {
         focus: &Term,
         value: Option<&Term>,
         path: Option<Path>,
+        details: Vec<ValidationResult>,
     ) {
         let severity = constraint
             .severity
@@ -436,11 +477,21 @@ impl<'a> Run<'a> {
                 }
             }
             Sink::Collect(results) => {
-                let messages = if constraint.messages.is_empty() {
+                // Declared messages win: the constraint's own, then the
+                // shape's. Only without either is one generated.
+                let mut messages = if constraint.messages.is_empty() {
                     shape.messages.clone()
                 } else {
                     constraint.messages.clone()
                 };
+                let generated_message = messages.is_empty() && self.options.default_messages;
+                if generated_message {
+                    messages.push(Literal::new_simple_literal(default_message(
+                        self.shapes,
+                        &constraint.kind,
+                        path.as_ref(),
+                    )));
+                }
                 results.push(ValidationResult {
                     focus_node: focus.clone(),
                     severity,
@@ -449,7 +500,8 @@ impl<'a> Run<'a> {
                     result_path: path.or_else(|| shape.path.clone()),
                     value: value.cloned(),
                     messages,
-                    details: Vec::new(),
+                    generated_message,
+                    details,
                 });
             }
         }

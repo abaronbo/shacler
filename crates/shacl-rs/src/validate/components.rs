@@ -9,6 +9,7 @@ use crate::ir::{Constraint, ConstraintKind, RangeOp, Shape, ShapeId};
 use crate::literal;
 use crate::path::Path;
 use crate::rdf::{NamedNode, Term, TermSet};
+use crate::report::ValidationResult;
 use crate::vocab::{rdf, rdfs, sh};
 
 /// What a validator needs to know about the constraint it is checking.
@@ -50,10 +51,10 @@ impl Run<'_> {
             K::Node(shape) => self.each_value_conforms(cx, sink, *shape, false, true),
             K::Not(shape) => self.each_value_conforms(cx, sink, *shape, true, false),
             K::And(shapes) => {
-                self.each_value_counts(cx, sink, shapes, false, |n| n == shapes.len())
+                self.each_value_counts(cx, sink, shapes, false, true, |n| n == shapes.len())
             }
-            K::Or(shapes) => self.each_value_counts(cx, sink, shapes, false, |n| n > 0),
-            K::Xone(shapes) => self.each_value_counts(cx, sink, shapes, true, |n| n == 1),
+            K::Or(shapes) => self.each_value_counts(cx, sink, shapes, false, true, |n| n > 0),
+            K::Xone(shapes) => self.each_value_counts(cx, sink, shapes, true, false, |n| n == 1),
             K::Property(shape) => self.property(cx, sink, *shape),
             K::SomeValue(shape) => self.some_value(cx, sink, *shape),
             K::MemberShape(shape) => self.member_shape(cx, sink, *shape),
@@ -86,7 +87,26 @@ impl Run<'_> {
 
     /// A result for this constraint, with or without a value.
     fn report(&self, cx: &Context<'_>, sink: &mut Sink<'_>, value: Option<&Term>) {
-        self.emit(sink, cx.shape, cx.constraint, cx.focus, value, None);
+        self.report_detailed(cx, sink, value, Vec::new());
+    }
+
+    /// A result with nested results that explain it.
+    fn report_detailed(
+        &self,
+        cx: &Context<'_>,
+        sink: &mut Sink<'_>,
+        value: Option<&Term>,
+        details: Vec<ValidationResult>,
+    ) {
+        self.emit(
+            sink,
+            cx.shape,
+            cx.constraint,
+            cx.focus,
+            value,
+            None,
+            details,
+        );
     }
 
     /// `sh:node` (`expected` true) and `sh:not` (`expected` false): one
@@ -101,7 +121,13 @@ impl Run<'_> {
     ) -> Check {
         for v in cx.values {
             if self.conforms(shape, v, negative)? != expected {
-                self.report(cx, sink, Some(v));
+                // Only a node that fails to conform has something to explain.
+                let details = if expected {
+                    self.details(sink, shape, v)
+                } else {
+                    Vec::new()
+                };
+                self.report_detailed(cx, sink, Some(v), details);
             }
         }
         Ok(())
@@ -118,11 +144,22 @@ impl Run<'_> {
         sink: &mut Sink<'_>,
         shapes: &[ShapeId],
         negative: bool,
+        explain: bool,
         acceptable: impl Fn(usize) -> bool,
     ) -> Check {
         for v in cx.values {
             if !acceptable(self.count_conforming(shapes, v, negative)?) {
-                self.report(cx, sink, Some(v));
+                // For sh:and and sh:or, the members the value does not
+                // conform to are the explanation.
+                let mut details = Vec::new();
+                if explain && sink.collecting() {
+                    for shape in shapes {
+                        if !self.conforms(*shape, v, negative)? {
+                            details.extend(self.details(sink, *shape, v));
+                        }
+                    }
+                }
+                self.report_detailed(cx, sink, Some(v), details);
             }
         }
         Ok(())
@@ -155,7 +192,11 @@ impl Run<'_> {
         match failure {
             Some(failure) => Err(failure),
             None => {
-                self.report(cx, sink, None);
+                let mut details = Vec::new();
+                for v in cx.values {
+                    details.extend(self.details(sink, shape, v));
+                }
+                self.report_detailed(cx, sink, None, details);
                 Ok(())
             }
         }
@@ -165,17 +206,19 @@ impl Run<'_> {
     fn member_shape(&mut self, cx: &Context<'_>, sink: &mut Sink<'_>, shape: ShapeId) -> Check {
         for v in cx.values {
             let mut conforming = false;
+            let mut details = Vec::new();
             if let Some(members) = self.data.list(v) {
                 conforming = true;
                 for member in &members {
                     if !self.conforms(shape, member, false)? {
                         conforming = false;
+                        details = self.details(sink, shape, member);
                         break;
                     }
                 }
             }
             if !conforming {
-                self.report(cx, sink, Some(v));
+                self.report_detailed(cx, sink, Some(v), details);
             }
         }
         Ok(())
@@ -197,7 +240,8 @@ impl Run<'_> {
             let reifiers = self.data.reifiers(cx.focus, predicate, v);
             for reifier in &reifiers {
                 if !self.conforms(shape, reifier, false)? {
-                    self.report(cx, sink, Some(v));
+                    let details = self.details(sink, shape, reifier);
+                    self.report_detailed(cx, sink, Some(v), details);
                 }
             }
             if required && reifiers.is_empty() {
@@ -237,7 +281,15 @@ impl Run<'_> {
         use ConstraintKind as K;
         // A result for this constraint, with or without a value.
         let report = |run: &Self, sink: &mut Sink<'_>, value: Option<&Term>| {
-            run.emit(sink, cx.shape, cx.constraint, cx.focus, value, None);
+            run.emit(
+                sink,
+                cx.shape,
+                cx.constraint,
+                cx.focus,
+                value,
+                None,
+                Vec::new(),
+            );
         };
         // The common case: one result per value node that fails a test.
         macro_rules! each_value {
@@ -415,6 +467,7 @@ impl Run<'_> {
                                 cx.focus,
                                 Some(&object),
                                 Some(Path::Predicate(predicate)),
+                                Vec::new(),
                             );
                         }
                     }

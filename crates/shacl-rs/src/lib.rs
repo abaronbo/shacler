@@ -27,6 +27,7 @@ pub mod error;
 pub mod io;
 mod ir;
 pub mod literal;
+pub mod message;
 pub mod path;
 pub mod rdf;
 pub mod report;
@@ -52,6 +53,14 @@ pub struct Options {
     /// How deeply shapes may nest before validation fails with
     /// [`FailureKind::ResourceLimit`] instead of exhausting the stack.
     pub max_depth: usize,
+    /// Give results a generated `sh:resultMessage` when their shape declares
+    /// no `sh:message`.
+    pub default_messages: bool,
+    /// How many levels of `sh:detail` to collect: the results that explain
+    /// why a value does not conform to the shape of `sh:node`, `sh:and`,
+    /// `sh:or`, `sh:someValue`, `sh:memberShape` or `sh:reifierShape`.
+    /// `0` turns details off.
+    pub detail_depth: usize,
 }
 
 impl Default for Options {
@@ -60,6 +69,8 @@ impl Default for Options {
             conformance_disallows: None,
             subclass_of_in_shapes_graph: false,
             max_depth: 256,
+            default_messages: true,
+            detail_depth: 8,
         }
     }
 }

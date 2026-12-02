@@ -8,9 +8,10 @@ use std::path::{Path as FilePath, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use shacl_rs::message::{display_iri, display_term};
 use shacl_rs::rdf::named;
-use shacl_rs::vocab::{rdf, sh, xsd};
-use shacl_rs::{Graph, NamedNode, Options, Shapes, Term, ValidationReport, io};
+use shacl_rs::vocab::sh;
+use shacl_rs::{Graph, NamedNode, Options, Shapes, ValidationReport, ValidationResult, io};
 
 #[derive(Parser)]
 #[command(name = "shacl-rs", version, about = "A SHACL 1.2 validator")]
@@ -52,6 +53,14 @@ struct ValidateArgs {
     #[arg(long)]
     subclass_of_in_shapes_graph: bool,
 
+    /// Do not explain results with nested results (sh:detail).
+    #[arg(long)]
+    no_details: bool,
+
+    /// Do not generate a message for results whose shape declares none.
+    #[arg(long)]
+    no_default_messages: bool,
+
     /// How deeply shapes may nest before validation is abandoned.
     #[arg(long, value_name = "N", default_value_t = Options::default().max_depth)]
     max_depth: usize,
@@ -63,6 +72,8 @@ enum Format {
     Text,
     /// The report as RDF in the SHACL validation report vocabulary.
     Turtle,
+    /// The report as JSON.
+    Json,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -113,7 +124,7 @@ fn validate(args: &ValidateArgs) -> Result<bool, String> {
         };
         eprintln!(
             "warning: shape {} {kind}: {}",
-            show(&diagnostic.shape),
+            display_term(&diagnostic.shape),
             diagnostic.message
         );
     }
@@ -129,11 +140,18 @@ fn validate(args: &ValidateArgs) -> Result<bool, String> {
         conformance_disallows,
         subclass_of_in_shapes_graph: args.subclass_of_in_shapes_graph,
         max_depth: args.max_depth,
+        default_messages: !args.no_default_messages,
+        detail_depth: if args.no_details {
+            0
+        } else {
+            Options::default().detail_depth
+        },
     };
     let report = shacl_rs::validate(&data, &shapes, &options).map_err(|f| f.to_string())?;
     match args.format {
         Format::Text => print!("{}", text_report(&report)),
         Format::Turtle => print!("{}", report.to_turtle()),
+        Format::Json => println!("{}", report.to_json()),
     }
     Ok(report.conforms)
 }
@@ -166,23 +184,6 @@ fn base_iri(path: &FilePath) -> Option<String> {
     Some(iri)
 }
 
-/// A term in N-Triples syntax, with well-known namespaces abbreviated.
-fn show(term: &Term) -> String {
-    match term {
-        Term::NamedNode(n) => abbreviate(n.as_str()),
-        other => other.to_string(),
-    }
-}
-
-fn abbreviate(iri: &str) -> String {
-    for (prefix, namespace) in [("sh", sh::NS), ("rdf", rdf::NS), ("xsd", xsd::NS)] {
-        if let Some(local) = iri.strip_prefix(namespace) {
-            return format!("{prefix}:{local}");
-        }
-    }
-    format!("<{iri}>")
-}
-
 fn text_report(report: &ValidationReport) -> String {
     let mut out = String::new();
     let count = report.results.len();
@@ -193,24 +194,49 @@ fn text_report(report: &ValidationReport) -> String {
         if count == 1 { "" } else { "s" }
     );
     for result in &report.results {
-        let severity = abbreviate(result.severity.as_str());
-        let severity = severity.strip_prefix("sh:").unwrap_or(&severity);
-        let _ = writeln!(out, "\n{severity} at {}", show(&result.focus_node));
-        if let Some(path) = &result.result_path {
-            let _ = writeln!(out, "  path:      {path}");
-        }
-        if let Some(value) = &result.value {
-            let _ = writeln!(out, "  value:     {}", show(value));
-        }
-        let _ = writeln!(
-            out,
-            "  component: {}",
-            abbreviate(result.source_constraint_component.as_str())
-        );
-        let _ = writeln!(out, "  shape:     {}", show(&result.source_shape));
-        for message in &result.messages {
-            let _ = writeln!(out, "  message:   {}", message.value());
-        }
+        out.push('\n');
+        text_result(&mut out, result, 0);
     }
     out
+}
+
+/// One result, followed by the results that explain it, indented.
+fn text_result(out: &mut String, result: &ValidationResult, level: usize) {
+    let indent = "    ".repeat(level);
+    let severity = display_iri(result.severity.as_str());
+    let severity = severity.strip_prefix("sh:").unwrap_or(&severity);
+    let _ = write!(
+        out,
+        "{indent}{severity} at {}",
+        display_term(&result.focus_node)
+    );
+    if let Some(path) = &result.result_path {
+        let _ = write!(out, ", path {path}");
+    }
+    out.push('\n');
+    for message in &result.messages {
+        let _ = writeln!(out, "{indent}  {}", message.value());
+    }
+    if let Some(value) = &result.value {
+        let _ = writeln!(out, "{indent}  value:     {}", display_term(value));
+    }
+    let _ = writeln!(
+        out,
+        "{indent}  component: {}",
+        display_iri(result.source_constraint_component.as_str())
+    );
+    // A blank-node label says nothing about an inline shape.
+    if result.source_shape.is_named_node() {
+        let _ = writeln!(
+            out,
+            "{indent}  shape:     {}",
+            display_term(&result.source_shape)
+        );
+    }
+    if !result.details.is_empty() {
+        let _ = writeln!(out, "{indent}  because:");
+        for detail in &result.details {
+            text_result(out, detail, level + 1);
+        }
+    }
 }

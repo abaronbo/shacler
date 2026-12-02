@@ -1,0 +1,43 @@
+@prefix ex:   <http://example.com/> .
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+# --- Shapes -----------------------------------------------------------------
+
+# A sh:ShapeClass is a class and a node shape at once: every instance of
+# ex:Person (and of its subclasses) is validated against it. No sh:targetClass
+# is needed.
+ex:Person a sh:ShapeClass ;
+    sh:property [
+        sh:path ex:name ;
+        sh:minCount 1 ;
+        sh:datatype xsd:string ;
+        sh:message "A person needs a name." ;
+    ] ;
+    sh:property [
+        sh:path ex:age ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 0 ;
+    ] ;
+    sh:property [
+        sh:path ex:address ;
+        sh:node ex:AddressShape ;
+    ] .
+
+ex:AddressShape a sh:NodeShape ;
+    sh:property [ sh:path ex:city ; sh:minCount 1 ] .
+
+# --- Data -------------------------------------------------------------------
+
+ex:Student rdfs:subClassOf ex:Person .
+
+ex:alice a ex:Person ;
+    ex:name "Alice" ;
+    ex:age 30 ;
+    ex:address [ ex:city "Utrecht" ] .
+
+# A student is a person through rdfs:subClassOf, so the shape applies.
+ex:bob a ex:Student ;
+    ex:age -5 ;
+    ex:address [ ex:street "Main St" ] .

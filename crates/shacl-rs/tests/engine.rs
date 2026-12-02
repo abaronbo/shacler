@@ -243,3 +243,119 @@ fn public_types_can_cross_threads() {
     assert_send_sync::<ValidationReport>();
     assert_send_sync::<shacl_rs::Failure>();
 }
+
+const NESTED: &str = "ex:Person a sh:NodeShape ; sh:targetClass ex:P ;
+    sh:property [ sh:path ex:address ; sh:node ex:Address ] .
+ ex:Address a sh:NodeShape ;
+    sh:property [ sh:path ex:city ; sh:minCount 1 ; sh:message 'An address needs a city.' ] ;
+    sh:property [ sh:path ex:zip ; sh:pattern '^[0-9]+$' ] .";
+
+#[test]
+fn details_explain_why_a_nested_shape_failed() {
+    let report = run(
+        NESTED,
+        "ex:a a ex:P ; ex:address ex:home . ex:home ex:zip 'abc' .",
+    )
+    .unwrap();
+    assert_eq!(report.results.len(), 1);
+    let result = &report.results[0];
+    assert_eq!(result.focus_node, ex("a"));
+    assert!(result.generated_message);
+    assert_eq!(
+        result.messages[0].value(),
+        "Value must conform to shape <http://ex/Address>"
+    );
+    // Both faults of the address, each with the address as focus node.
+    assert_eq!(result.details.len(), 2);
+    assert!(result.details.iter().all(|d| d.focus_node == ex("home")));
+    let messages: Vec<&str> = result
+        .details
+        .iter()
+        .map(|d| d.messages[0].value())
+        .collect();
+    assert!(messages.contains(&"An address needs a city."));
+    assert!(messages.contains(&"Value must match the pattern \"^[0-9]+$\""));
+    let declared = result
+        .details
+        .iter()
+        .find(|d| !d.generated_message)
+        .unwrap();
+    assert_eq!(declared.messages[0].value(), "An address needs a city.");
+
+    // The details are in the RDF report as sh:detail.
+    let graph = report.to_graph();
+    assert_eq!(graph.with_predicate(sh::DETAIL).len(), 2);
+    assert_eq!(graph.with_predicate(sh::RESULT).len(), 1);
+}
+
+#[test]
+fn details_and_generated_messages_can_be_turned_off() {
+    let shapes = Shapes::compile(&graph(NESTED));
+    let data = graph("ex:a a ex:P ; ex:address ex:home . ex:home ex:zip 'abc' .");
+    let options = Options {
+        detail_depth: 0,
+        default_messages: false,
+        ..Options::default()
+    };
+    let report = validate(&data, &shapes, &options).unwrap();
+    assert_eq!(report.results.len(), 1);
+    assert!(report.results[0].details.is_empty());
+    assert!(report.results[0].messages.is_empty());
+    assert!(!report.results[0].generated_message);
+}
+
+#[test]
+fn details_stop_at_cycles_and_at_the_depth_limit() {
+    // b lacks a name; a and b know each other, so explaining a leads to b and
+    // back to a.
+    let data = "ex:a a ex:P ; ex:name 'A' ; ex:knows ex:b . ex:b a ex:P ; ex:knows ex:a .";
+    let report = run(PERSON, data).unwrap();
+    fn depth(results: &[shacl_rs::ValidationResult]) -> usize {
+        results
+            .iter()
+            .map(|r| 1 + depth(&r.details))
+            .max()
+            .unwrap_or(0)
+    }
+    let levels = depth(&report.results);
+    assert!((2..=4).contains(&levels), "details nest {levels} levels");
+
+    let options = Options {
+        detail_depth: 1,
+        ..Options::default()
+    };
+    let report = validate(&graph(data), &Shapes::compile(&graph(PERSON)), &options).unwrap();
+    assert_eq!(depth(&report.results), 2);
+}
+
+#[test]
+fn logical_components_explain_the_members_that_failed() {
+    let shapes = "ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+        sh:or ( [ sh:datatype <http://www.w3.org/2001/XMLSchema#string> ] [ sh:class ex:C ] ) .";
+    let report = run(shapes, "ex:a ex:p 1 .").unwrap();
+    assert_eq!(report.results.len(), 1);
+    assert_eq!(
+        report.results[0].messages[0].value(),
+        "Value must conform to at least one of the 2 listed shapes"
+    );
+    assert_eq!(report.results[0].details.len(), 2);
+}
+
+#[test]
+fn json_report_has_the_documented_structure() {
+    let report = run(
+        NESTED,
+        "ex:a a ex:P ; ex:address ex:home . ex:home ex:zip 'a\"b' .",
+    )
+    .unwrap();
+    let json = report.to_json();
+    assert!(json.starts_with("{\"conforms\":false,\"conformanceDisallows\":null,\"results\":[{"));
+    assert!(json.contains("\"focusNode\":{\"type\":\"iri\",\"value\":\"http://ex/a\"}"));
+    assert!(json.contains("\"resultPath\":\"<http://ex/address>\""));
+    assert!(
+        json.contains("\"value\":\"a\\\"b\""),
+        "quotes are escaped: {json}"
+    );
+    assert!(json.contains("\"generatedMessage\":true"));
+    assert!(json.contains("\"details\":[{"));
+}
