@@ -36,6 +36,10 @@ pub struct TestRun {
     pub outcome: Outcome,
     /// The reason from `ignored.toml`, if the test is listed there.
     pub ignored: Option<Ignore>,
+    /// True for a node expression test that passes although the engine's
+    /// output is not term-equal to the expected nodes: an `xsd:decimal` is
+    /// written in another lexical form. See [`compare::same_node`].
+    pub by_value: bool,
 }
 
 /// An entry of `ignored.toml` that applies to a test.
@@ -100,10 +104,14 @@ pub fn run_suite() -> Result<Vec<TestRun>, String> {
         .map(|test| {
             let outcome = run_test(&mut loader, &test);
             let ignored = ignore_for(&test.id, &ignores);
+            let by_value = outcome == Outcome::Pass
+                && test.kind == sht::EVAL_NODE_EXPR
+                && run_eval_node_expr(&test, true) != Outcome::Pass;
             TestRun {
                 test,
                 outcome,
                 ignored,
+                by_value,
             }
         })
         .collect())
@@ -111,22 +119,103 @@ pub fn run_suite() -> Result<Vec<TestRun>, String> {
 
 /// Runs one test.
 pub fn run_test(loader: &mut Loader, test: &TestCase) -> Outcome {
-    match test.kind.as_str() {
-        sht::VALIDATE => match catch_unwind(AssertUnwindSafe(|| run_validate(loader, test))) {
-            Ok(outcome) => outcome,
-            Err(panic) => {
-                let message = panic
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| panic.downcast_ref::<&str>().copied())
-                    .unwrap_or("unknown panic");
-                Outcome::Fail(format!("the engine panicked: {message}"))
-            }
-        },
+    let run = || match test.kind.as_str() {
+        sht::VALIDATE => run_validate(loader, test),
+        sht::EVAL_NODE_EXPR => run_eval_node_expr(test, false),
         other => Outcome::Unsupported(format!(
             "no handler for test type {}",
             other.rsplit('#').next().unwrap_or(other)
         )),
+    };
+    match catch_unwind(AssertUnwindSafe(run)) {
+        Ok(outcome) => outcome,
+        Err(panic) => {
+            let message = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("unknown panic");
+            Outcome::Fail(format!("the engine panicked: {message}"))
+        }
+    }
+}
+
+/// Runs a node expression test: the expression at `sht:nodeExpr` is
+/// evaluated with the test file as both the focus graph and the shapes
+/// graph, and its output nodes are compared with the list at `mf:result`.
+///
+/// With `strict`, only the same RDF terms count as the same nodes.
+fn run_eval_node_expr(test: &TestCase, strict: bool) -> Outcome {
+    let graph = &test.graph;
+    let Some(action) = graph.object(&test.node, mf::ACTION) else {
+        return Outcome::Fail("the test has no mf:action".to_owned());
+    };
+    let Some(expected) = graph.object(&test.node, mf::RESULT) else {
+        return Outcome::Fail("the test has no mf:result".to_owned());
+    };
+    let Some(node) = graph.object(&action, sht::NODE_EXPR) else {
+        return Outcome::Fail("the action has no sht:nodeExpr".to_owned());
+    };
+    let focus = graph.object(&action, sht::FOCUS_NODE);
+    let ignore_order = graph
+        .object(&action, sht::IGNORE_ORDER)
+        .is_some_and(|value| shacl_rs::literal::is_true(&value));
+    let mut scope: Vec<(String, Term)> = graph
+        .outgoing(&action)
+        .into_iter()
+        .filter_map(|(predicate, value)| {
+            let name = predicate.as_str().strip_prefix(sht::SCOPE)?;
+            Some((name.to_owned(), value))
+        })
+        .collect();
+    scope.sort_by(|a, b| a.0.cmp(&b.0));
+    let expects_failure = is_iri(&expected, sht::FAILURE);
+    let expected_nodes = match graph.list(&expected) {
+        Some(nodes) if !expects_failure => nodes,
+        None if !expects_failure => {
+            return Outcome::Fail(
+                "mf:result is neither a list of nodes nor sht:Failure".to_owned(),
+            );
+        }
+        _ => Vec::new(),
+    };
+
+    let shapes = Shapes::compile(graph);
+    let result = shapes.expression(&node).and_then(|expression| {
+        shacl_rs::evaluate(
+            graph,
+            &expression,
+            &Options::default(),
+            focus.as_ref(),
+            &scope,
+        )
+    });
+    let show = |nodes: &[Term]| {
+        let nodes: Vec<String> = nodes.iter().map(Term::to_string).collect();
+        format!("( {} )", nodes.join(" "))
+    };
+    match result {
+        Err(failure) if failure.kind() == FailureKind::Unsupported => {
+            Outcome::Unsupported(failure.to_string())
+        }
+        Err(_) if expects_failure => Outcome::Pass,
+        Err(failure) => Outcome::Fail(format!("the engine reported a failure: {failure}")),
+        Ok(actual) if expects_failure => Outcome::Fail(format!(
+            "expected a failure, but the expression produced {}",
+            show(&actual)
+        )),
+        Ok(actual) => {
+            if compare::same_nodes(&expected_nodes, &actual, ignore_order, strict) {
+                Outcome::Pass
+            } else {
+                Outcome::Fail(format!(
+                    "expected {}{}, got {}",
+                    show(&expected_nodes),
+                    if ignore_order { " in any order" } else { "" },
+                    show(&actual)
+                ))
+            }
+        }
     }
 }
 
@@ -299,6 +388,18 @@ pub fn conformance_markdown(runs: &[TestRun], suite_commit: &str) -> String {
         .iter()
         .filter(|r| matches!(r.outcome, Outcome::Fail(_)))
         .collect();
+    let by_value: Vec<&TestRun> = runs.iter().filter(|r| r.by_value).collect();
+    if !by_value.is_empty() {
+        out.push_str("\n## Passing by value\n\n");
+        out.push_str("The output nodes of a node expression are compared with the expected\n");
+        out.push_str("nodes as RDF terms, with one exception: two `xsd:decimal` literals with\n");
+        out.push_str("the same value are the same node. These tests pass only because of it:\n");
+        out.push_str("the suite expects a lexical form such as `4.0` where the engine, like\n");
+        out.push_str("XSD 1.1, writes `4`.\n\n");
+        for run in by_value {
+            let _ = writeln!(out, "- `{}`", run.test.id);
+        }
+    }
     if !failing.is_empty() {
         out.push_str("\n## Failing tests\n\n");
         for run in failing {

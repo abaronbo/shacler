@@ -4,6 +4,7 @@
 //! not anything refers to it. Syntax errors do not abort compilation: they
 //! are recorded on the shape and become a failure when the shape is used.
 
+mod expr;
 mod sparql;
 
 use std::collections::{HashMap, HashSet};
@@ -11,7 +12,8 @@ use std::collections::{HashMap, HashSet};
 use regex::RegexBuilder;
 
 use crate::ir::{
-    Compiled, Constraint, ConstraintKind, Expr, NodeKinds, Problem, RangeOp, Shape, ShapeId, Target,
+    Compiled, Constraint, ConstraintKind, Expr, FunctionIndex, NodeKinds, Problem, RangeOp, Shape,
+    ShapeId, Target,
 };
 use crate::literal;
 use crate::path::Path;
@@ -28,7 +30,7 @@ const TARGET_PREDICATES: [&str; 5] = [
 ];
 
 /// The parameters of the SHACL Core constraint components.
-const PARAMETERS: [&str; 45] = [
+const PARAMETERS: [&str; 47] = [
     sh::CLASS,
     sh::DATATYPE,
     sh::NODE_KIND,
@@ -74,6 +76,8 @@ const PARAMETERS: [&str; 45] = [
     sh::ROOT_CLASS,
     sh::UNIQUE_VALUES_FOR,
     sh::CONDITION,
+    sh::EXPRESSION,
+    sh::NODE_BY_EXPRESSION,
 ];
 
 /// Parameters whose value is a shape.
@@ -95,9 +99,7 @@ const SHAPE_LIST_PARAMETERS: [&str; 3] = [sh::AND, sh::OR, sh::XONE];
 /// Shape properties that belong to parts of SHACL 1.2 that are not
 /// implemented. A shape that uses one is reported as unsupported rather than
 /// validated as if the property were absent.
-const UNSUPPORTED: [(&str, &str); 4] = [
-    (sh::EXPRESSION, "expression constraints (sh:expression)"),
-    (sh::NODE_BY_EXPRESSION, "sh:nodeByExpression"),
+const UNSUPPORTED: [(&str, &str); 2] = [
     (sh::RULE, "inference rules (sh:rule)"),
     (sh::TARGET, "custom targets (sh:target)"),
 ];
@@ -141,7 +143,8 @@ pub(crate) fn compile(graph: &Graph) -> Compiled {
     }
     // The parameters of SHACL-SPARQL: sh:sparql, and those of the constraint
     // components declared in the shapes graph itself.
-    let prefixes = sparql::Prefixes::new(graph);
+    let (function_index, function_declarations) = expr::declarations(graph);
+    let prefixes = sparql::Prefixes::new(graph, &function_index.declared);
     let components = sparql::components(graph, &prefixes);
     let custom_parameters = components
         .iter()
@@ -149,7 +152,7 @@ pub(crate) fn compile(graph: &Graph) -> Compiled {
     for predicate in std::iter::once(sh::SPARQL).chain(custom_parameters) {
         nodes.extend(graph.with_predicate(predicate).into_iter().map(|(s, _)| s));
     }
-    for predicate in SHAPE_PARAMETERS {
+    for predicate in SHAPE_PARAMETERS.iter().chain(&expr::SHAPE_PARAMETERS) {
         nodes.extend(
             graph
                 .with_predicate(predicate)
@@ -158,6 +161,15 @@ pub(crate) fn compile(graph: &Graph) -> Compiled {
                 .filter(is_node),
         );
     }
+    // A blank node at sh:nodeByExpression is an expression; an IRI is the
+    // shape itself.
+    nodes.extend(
+        graph
+            .with_predicate(sh::NODE_BY_EXPRESSION)
+            .into_iter()
+            .map(|(_, o)| o)
+            .filter(Term::is_named_node),
+    );
     for predicate in SHAPE_LIST_PARAMETERS {
         for (_, list) in graph.with_predicate(predicate) {
             nodes.extend(
@@ -186,15 +198,51 @@ pub(crate) fn compile(graph: &Graph) -> Compiled {
         class_types: &class_types,
         prefixes: &prefixes,
         components: &components,
+        functions: &function_index,
     };
-    let shapes = nodes.iter().map(|node| context.shape(node)).collect();
+    let shapes: Vec<Shape> = nodes.iter().map(|node| context.shape(node)).collect();
+    let functions = context.expressions().functions(function_declarations);
+
+    // What path values expressions need to find derived values.
+    let mut derived: HashMap<NamedNode, Vec<ShapeId>> = HashMap::new();
+    let mut parents: Vec<Vec<ShapeId>> = vec![Vec::new(); shapes.len()];
+    for (id, shape) in shapes.iter().enumerate() {
+        if let Some(Path::Predicate(predicate)) = &shape.path {
+            if shape.values.is_some() || shape.default_value.is_some() {
+                derived.entry(predicate.clone()).or_default().push(id);
+            }
+        }
+        for constraint in &shape.constraints {
+            if let ConstraintKind::Property(child) = constraint.kind {
+                if !parents[child].contains(&id) {
+                    parents[child].push(id);
+                }
+            }
+        }
+    }
     Compiled {
         graph: graph.clone(),
         shapes,
         by_node,
         class_types,
         node_shape_types,
+        functions,
+        function_index,
+        derived,
+        parents,
     }
+}
+
+/// Compiles a node expression of an already compiled shapes graph.
+pub(crate) fn expression(compiled: &Compiled, node: &Term) -> Result<Expr, Problem> {
+    let prefixes = sparql::Prefixes::new(&compiled.graph, &compiled.function_index.declared);
+    expr::ExprCompiler {
+        graph: &compiled.graph,
+        by_node: &compiled.by_node,
+        prefixes: &prefixes,
+        functions: &compiled.function_index,
+    }
+    .compile(node)
 }
 
 struct Context<'a> {
@@ -205,9 +253,20 @@ struct Context<'a> {
     class_types: &'a HashSet<Term>,
     prefixes: &'a sparql::Prefixes<'a>,
     components: &'a [sparql::Component],
+    functions: &'a FunctionIndex,
 }
 
 impl Context<'_> {
+    /// The compiler for the node expressions of this graph.
+    fn expressions(&self) -> expr::ExprCompiler<'_> {
+        expr::ExprCompiler {
+            graph: self.graph,
+            by_node: self.by_node,
+            prefixes: self.prefixes,
+            functions: self.functions,
+        }
+    }
+
     fn has_type_in(&self, node: &Term, classes: &HashSet<Term>) -> bool {
         self.graph.types(node).iter().any(|t| classes.contains(t))
     }
@@ -358,26 +417,6 @@ impl Builder<'_> {
                 None
             }
         }
-    }
-
-    /// A node expression. IRIs, literals and triple terms are constants. A
-    /// blank node is a function call if it has triples of its own in the
-    /// shapes graph, and otherwise stands for itself. Of the functions, only
-    /// the two SPARQL-based ones are implemented.
-    fn expression(&mut self, predicate: &str, value: &Term) -> Option<Expr> {
-        if value.is_blank_node() && !self.context.graph.outgoing(value).is_empty() {
-            if self.is_query_expression(value) {
-                return self.query_expression(predicate, value);
-            }
-            self.unsupported.get_or_insert_with(|| {
-                format!(
-                    "{} uses a node expression other than a constant",
-                    local(predicate)
-                )
-            });
-            return None;
-        }
-        Some(Expr::Constant(value.clone()))
     }
 
     /// Reads `sh:severity`, `sh:message` and `sh:deactivated` from the
@@ -549,6 +588,7 @@ impl Builder<'_> {
         self.constraints(is_property_shape);
         self.sparql_constraints();
         self.component_constraints(is_property_shape);
+        self.expression_constraints();
 
         let problem = match (self.unsupported.take(), self.ill_formed.take()) {
             (Some(message), _) => Some(Problem::Unsupported(message)),

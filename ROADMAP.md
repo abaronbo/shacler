@@ -5,7 +5,7 @@ the project stands, what was decided and should not be reopened, how to work in
 the repository, and what to build next, in order, with the facts already
 gathered for each step.
 
-Last updated 2026-12-02, after M4. Read [README.md](README.md) first for what
+Last updated 2026-12-02, after M5. Read [README.md](README.md) first for what
 the project is and how to run it.
 
 ## 1. Where things stand
@@ -17,7 +17,7 @@ the project is and how to run it.
 | M2b | Generated result messages, `sh:detail`, JSON report | Done |
 | M3 | WebAssembly/JavaScript and Python packages | Done: both match the native engine on all 287 validate cases |
 | M4 | SHACL-SPARQL | Done: all 94 tests of SPARQL validation and the SPARQL node expressions |
-| M5 | Node expressions | Not started (the two SPARQL-based expressions exist) |
+| M5 | Node expressions | Done: all 284 node expression tests and the 5 custom SPARQL function tests |
 | M6 | Inference rules, UI ordering | Not started |
 | M7 | SPARQL-RL text rules language | Not started, optional |
 
@@ -27,9 +27,9 @@ The W3C suite's main manifest has 609 tests. Their state today
 | Test type | Count | Passing | Needed for the rest |
 | --- | ---: | ---: | --- |
 | `sht:Validate` requiring Core | 174 | 174 | — |
-| `sht:Validate` in `sparql/` | 99 | 94 | M5 for the 5 custom-function tests; see section 4 |
-| `sht:Validate` in `node-expr/constraints` | 8 | 0 | M5 |
-| `sht:EvalNodeExpr` | 276 | 0 | M5, plus a new test handler |
+| `sht:Validate` in `sparql/` | 99 | 99 | — |
+| `sht:Validate` in `node-expr/constraints` | 8 | 8 | — |
+| `sht:EvalNodeExpr` | 276 | 276 | —; 6 of them by value, see section 5 |
 | `sht:Infer` and `sht:Validate` in `inference-rules/` | 48 | 0 | M6, plus a new test handler |
 | `sht:EvalOrder` in `ui/` | 4 | 0 | M6, plus a new test handler |
 
@@ -82,6 +82,8 @@ Rules the code follows. Keep them, or change them deliberately and say so.
    `ConstraintKind` variant, a block in `Builder::constraints`, a validator in
    `validate/components.rs`, and a line in `message.rs`. Queries are parsed
    and checked at compile time; only values insertion happens per execution.
+   Node expressions are compiled too (`ir::Expr`); the one that is compiled
+   later is an expression handed to `Shapes::expression`.
 3. **Failures are values.** `Result<_, Failure>` everywhere; no panics, no
    `conforms: true` next to a failure. A feature that is not implemented must
    produce `FailureKind::Unsupported`, never be skipped.
@@ -96,7 +98,8 @@ Rules the code follows. Keep them, or change them deliberately and say so.
 7. **The test list is a ratchet.** `crates/shacl-rs-testsuite/ignored.toml`
    lists what is expected not to pass, with reasons. When a milestone lands,
    remove its folder line; individual stragglers go back in by exact id with
-   the reason.
+   the reason. The comparison code has negative controls in
+   `tests/compare_controls.rs`; extend them when the comparison changes.
 8. **Bindings stay thin and identical.** Both return the structure of
    `ValidationReport::to_json`. A new option goes into `Options`, then into
    the CLI, `shacl-rs-js` and `shacl-rs-py` (plus the `.pyi` stub and the
@@ -131,11 +134,10 @@ folder, so the numbers differ from the folder table in `CONFORMANCE.md`:
 | --- | ---: | --- | --- |
 | `sht:SPARQLValidation` | 89 | component 7, node 13, pre-binding 13, property 2, scope-interactions 54 | M4, all pass |
 | `sht:SPARQLNodeExpr` | 5 | node 1, property 3, targets 1 | M4, all pass |
-| `sht:SPARQLCustomFunctions` | 5 | functions 5 | M5, they build on node expressions |
+| `sht:SPARQLCustomFunctions` | 5 | functions 5 | M5, all pass |
 | `sht:Core` | 1 | scope-interactions 1 | Passes |
 
-The 5 custom-function tests are listed by id in `ignored.toml`; the engine
-reports them as unsupported, not as failed.
+The 5 custom-function tests pass since M5 (section 5).
 
 How it is built, for whoever changes it:
 
@@ -166,13 +168,13 @@ How it is built, for whoever changes it:
   built from the shape's `Path` (`Query::with_path`).
 - **Failures.** A query that does not parse or breaks a pre-binding rule makes
   the shape ill-formed. `FailureKind::Sparql` is for a query that fails while
-  running and for `?failure = true`. Unknown function IRIs and `FROM` are
-  `Unsupported`.
+  running and for `?failure = true`. `FROM`, and function IRIs that are
+  neither casts nor declared in the shapes graph, are `Unsupported`.
 - **Feature flags** of the SPARQL crates: `sparql-12`, `sep-0006` (LATERAL,
   required) and `sep-0002` (dates, times and durations in expressions).
 - **WebAssembly.** `spareval` reads the clock on every execution, so
   `shacl-rs-js` enables `oxsdatatypes/js` for wasm. The module grew from 2.1
-  to 4.7 MB (1.2 MB gzipped).
+  to 4.7 MB (1.2 MB gzipped); it is 4.9 MB after M5.
 
 Left out on purpose:
 
@@ -183,56 +185,97 @@ Left out on purpose:
   on their `sh:parameter` declaration (the specification says "MAY").
 - `SERVICE`: refused, which the specification allows.
 
-## 5. Then: M5, node expressions
+## 5. Done: M5, node expressions
 
-**Goal.** The node expression function library and the two constraint
-components that use it. 284 tests: 276 `sht:EvalNodeExpr` (custom 22, shnex
-142, shnex-sparql 112) and 8 validation tests for `sh:expression` and
-`sh:nodeByExpression`. Also the 5 `sparql/functions` tests.
+The function library of SHACL 1.2 Node Expressions, custom functions,
+`sh:expression`, `sh:nodeByExpression`, and SPARQL functions declared in the
+shapes graph. An expression can be evaluated on its own with
+`Shapes::expression` and `shacl_rs::evaluate`.
 
-- **What M4 left in place.** `Expr::Select` and `Run::eval_query` evaluate
-  `sh:select` and `sh:sparqlExpr` with `$this` pre-bound. Scope variables
-  (`arg0`, named variables) still have to be added: pass them as bindings to
-  `Query::select`, and name them in the `prebound` list given to
-  `Query::parse`, which is what makes `VALUES`/`AS` on them an error.
-- **SPARQL functions declared in the shapes graph** (the 5 `sparql/functions`
-  tests, `mf:requires sht:SPARQLCustomFunctions`): a function is an IRI with
-  `sh:parameter` declarations and a `sh:bodyExpression`. Register each with
-  `QueryEvaluator::with_custom_function` in `Query::run`; the closure must be
-  `Send + Sync + 'static`, so it has to own clones of the data `Graph` and the
-  `Arc<Compiled>` and start its own `Run`. `check_expression` in `sparql.rs`
-  refuses unknown function IRIs today (the `CASTS` list); let declared
-  functions through. A function whose body gives no node, or more than one,
-  is an error in the SPARQL sense (`singleInstanceOf-001`).
+**Tests.** All 284 tests under `node-expr/` pass (276 `sht:EvalNodeExpr`, 8
+`sht:Validate`), and the 5 `sparql/functions` tests. Six of them pass only
+because the runner compares `xsd:decimal` literals by value: the suite
+expects `4.0` or `00` where the SPARQL engine writes `4` and `0`.
+`CONFORMANCE.md` lists them under "Passing by value", and `TestRun::by_value`
+marks them. One of the published implementation reports fails four of the
+same tests, presumably for the same reason, so this may be worth raising
+with the Working Group rather than keeping forever.
 
-- **Engine.** `ir::Expr` has `Constant` and `Select` today. Add the `shnex:`
-  functions (path values, exists, if, distinct, intersection, concat, remove,
-  filterShape, limit, offset, orderBy, flatMap, findFirst, matchAll, count,
-  min, max, sum, instancesOf, nodesMatching, conformsToShape, …) and evaluate
-  them in `Run::eval`, which already takes the focus node. Output is a list
-  where order and duplicates matter; evaluation can fail.
-- **Blank nodes.** `Builder::expression` treats a blank node with triples of
-  its own as a function call (unsupported today, except `sh:select` and
-  `sh:sparqlExpr`) and one without as a plain node. Keep that distinction:
-  Core test `nodeKind-002` depends on it.
-- **`sparql:` wrappers.** These tests require only node-expression support,
-  but need the SPARQL function library. `QueryEvaluator::evaluate_expression`
-  in `spareval` is public and needs no dataset. Five functions distinguish
-  "unbound" from "error" and have to be done by hand: `bound`, `coalesce`,
-  `if`, logical and, logical or.
-- **Slots already in place.** `sh:targetNode`, `sh:values`, `sh:defaultValue`
-  and `sh:deactivated` hold an `Expr`; `sh:deactivated` is evaluated per focus
-  node.
-- **Harness.** Add a handler for `sht:EvalNodeExpr` in
-  `crates/shacl-rs-testsuite/src/lib.rs` (`run_test` dispatches on the test
-  type). The action has `sht:nodeExpr`, optional `sht:focusNode`,
-  `sht:ignoreOrder` and `sht:scope-XY` variables; the result is an RDF list of
-  expected nodes or `sht:Failure`. See `tests/node-expr/README.md`. The engine
-  needs a public entry point to evaluate one expression.
-- **Optional dialect.** "Dynamic SHACL" lets any parameter be an expression.
-  It is optional in the spec; decide with the owner whether to do it.
+How it is built, for whoever changes it:
 
-## 6. Then: M6, inference rules and UI ordering
+- **Where.** `compile/expr.rs` (syntax, function declarations, the two
+  constraint components), `validate/expr.rs` (evaluation, the query engine of
+  a run), the lower half of `sparql.rs` (`Engine`, `SparqlFunction`,
+  aggregates, ordering). Adding a function means: an `Expr` variant, an arm in
+  `ExprCompiler::built_in`, an arm in `Run::eval_function` that calls a small
+  method, and its key in `NAMED_KEYS`.
+- **Syntax.** A blank node without triples is the empty expression (also at
+  `sh:targetNode`: such a node is no longer a target). Otherwise exactly one
+  of its properties must be the key of a function, and it must have no
+  properties the function does not have; `rdf:type` is tolerated. A blank
+  node that contains itself, or nesting beyond 128 levels, is ill-formed.
+- **Scope.** `Scope` is one of: nothing, named variables (`shnex:var`), the
+  evaluated arguments of a list parameter function (`shnex:arg 0`), or the
+  argument expressions of a named parameter function (`shnex:arg ex:p`,
+  evaluated with an empty scope each time it is read). A function body sees
+  only its arguments, never the variables of its caller.
+- **Arguments of list parameter functions** are evaluated to at most one node
+  each. A failure of the evaluation (kinds `nodeExpression` and `sparql`)
+  becomes the state of that argument, because `sparql:coalesce`,
+  `sparql:if`, `sparql:bound` and the two logical connectives go on without
+  it; any other failure (unsupported, ill-formed, a limit) always ends the
+  evaluation.
+- **`sparql:` functions, `shnex:min`/`max`/`sum`, `shnex:orderBy`** build a
+  small query algebra over a `VALUES` table and run it on the SPARQL engine,
+  so they have SPARQL's semantics by construction. `sparql:sameValue` is
+  mapped to `=`. `evaluate_expression` of `spareval` is not used: it needs
+  `sparopt` types, and cannot take blank nodes.
+- **Queries see the scope.** `Query` records which variables it assigns with
+  `AS` or `VALUES`; pre-binding one of them is refused when the query runs,
+  because the scope is only known then. `$this` is still checked at compile
+  time.
+- **Declared SPARQL functions.** `Run::engine` registers one closure per list
+  parameter function. A closure owns clones of the data graph, the
+  `Arc<Compiled>` and the options, and starts a `Run` of its own, 8 levels
+  deep at most. A failure in there that is more than an evaluation error is
+  put in `Run::pending` and raised by `Run::query` when the query returns,
+  since the query itself only sees an error. The evaluator does not call a
+  function with an argument in error, so `Query::parse` wraps the arguments
+  of optional parameters in `COALESCE(arg, <urn:x-shacl-rs:unbound>)`.
+- **Zero-length paths.** `spareval` matches `<a> ex:p* ?x` only if `<a>` is a
+  subject or object in the graph; SPARQL says `?x = <a>` regardless.
+  `Query::run` adds the missing solution for paths with a constant or
+  pre-bound end (`zero_length` in `sparql.rs`). `langLabelCount-example`
+  needs it.
+- **Derived values.** `shnex:pathValues ex:p` adds `sh:values` and
+  `sh:defaultValue` of the property shapes for `ex:p` (`Compiled::derived`)
+  for which the node is a focus node. "Is a focus node" is decided as: a
+  target of the property shape, or of a node shape that has it as
+  `sh:property` (`Compiled::parents`). Property shapes reached through
+  `sh:node`, `sh:and` or a nested property shape are not found.
+- **Deep copies.** `sh:sourceConstraint` of `sh:expression` comes with the
+  triples that describe a blank node
+  (`ValidationResult::source_constraint_triples`), under the blank node's
+  label in the shapes graph, as the specification asks. For `sh:sparql` the
+  specification names the node only, so nothing is copied. The test runner
+  compares a blank source constraint by its description if it has one, and
+  as the very node otherwise. The JSON report only has the term.
+- **Depth.** `Run::eval` shares `Run::depth` with the shapes, so
+  `Options::max_depth` bounds both together; `eval_function` keeps each arm a
+  call so that frame stays small.
+
+Left out on purpose:
+
+- **Dynamic SHACL** (optional in the specification, no tests): any Core
+  parameter as an expression. It needs the compiled constraints to hold an
+  `Expr` per parameter and the syntax checks to move to run time. Ask the
+  owner before starting.
+- `evaluate` in the command-line tool and the two binding packages.
+- Checking arguments against the `sh:parameter` declarations of a custom
+  function; the specification says they are documentation, apart from
+  `sh:optional`.
+
+## 6. Next: M6, inference rules and UI ordering
 
 - **Inference rules** (48 tests: 42 in `inference-rules/`, 6 in
   `inference-rules/rdfs`). `sh:rule` on shapes and global rules,
@@ -243,7 +286,10 @@ components that use it. 284 tests: 276 `sht:EvalNodeExpr` (custom 22, shnex
   for `sht:Infer`: the result is a list of triples written as three-item
   lists, a results-graph URL, or `sht:Failure`. No README defines the
   comparison; treat the list as the set of inferred triples and check against
-  the three published implementation reports if in doubt.
+  the published implementation reports if in doubt. Rules are built from node
+  expressions, which M5 provides: `Run::eval` with a focus node and a scope
+  is the building block, and `sh:SPARQLRule` can reuse `Query` and
+  `Run::query`.
 - **UI ordering** (4 tests, 2 still proposed): a pure function over the shapes
   graph. See `tests/ui/README.md`. Its specification section on conformance is
   still marked TODO, so this may change.
@@ -266,7 +312,7 @@ Not tied to a milestone. Roughly by value.
 | LICENSE files | Blocked on the copyright holder decision (section 2). `wasm-pack` and `maturin` both warn about their absence. |
 | Continuous integration | None yet. Needs: native tests, clippy, fmt, `scripts/test-js.sh`, `scripts/test-python.sh`, with the submodule checked out. |
 | Publishing | crates.io name `shacl-rs` was free on 2026-12-01; `shacl` is taken. The npm package is named `shacl-rs-js` by `wasm-pack` (from the crate name) and would need renaming. PyPI name not checked. Wheels are abi3 (CPython 3.9+), built only for this machine so far. |
-| Smaller WebAssembly module | `wasm-opt` is switched off in `crates/shacl-rs-js/Cargo.toml` because `wasm-pack` could not download it here. The module is 4.7 MB (1.2 MB gzipped) without it; 2.6 MB of that is SPARQL. Building the engine with `default-features = false` would give a Core-only module of 2.1 MB, if someone needs that. |
+| Smaller WebAssembly module | `wasm-opt` is switched off in `crates/shacl-rs-js/Cargo.toml` because `wasm-pack` could not download it here. The module is 4.9 MB (1.2 MB gzipped) without it; about 2.7 MB of that is SPARQL. Building the engine with `default-features = false` would give a Core-only module of 2.1 MB, if someone needs that. |
 | EARL report to the W3C | `cargo run -p shacl-rs-testsuite -- --earl <file>` writes it in the form the reports page reads. Submitting is a pull request to `w3c/data-shapes`; the owner's call. |
 | `owl:imports` | Not followed. The engine does no I/O, so this needs a caller-supplied resolver, used by the CLI first. The spec also describes `owl:versionIRI`-aware imports. |
 | More input formats | Only Turtle and N-Triples. `oxrdfio` adds RDF/XML, JSON-LD, TriG and N-Quads; named graphs would need a decision on which graph is the data graph. |
@@ -276,13 +322,25 @@ Not tied to a milestone. Roughly by value.
 | Spec drift | The Working Drafts change. To update: move the submodule forward, run the suite, fix, update the draft date in `conformance_markdown` in the testsuite crate. |
 | Oxigraph 0.6 | Will break the pinned versions. Do it as its own task; the changes should be confined to `rdf.rs`, `io.rs`, `sparql.rs` and the testsuite's canonicalisation call. |
 | Result annotations | `sh:resultAnnotation` on SPARQL constraints and validators; see section 4. |
+| Expression evaluation in the CLI and the bindings | `shacl_rs::evaluate` is Rust only. A `shacl-rs eval` command, `Shapes.evaluate` in JavaScript and Python (rule 8: both, with the type declarations and binding tests). |
+| Dynamic SHACL | Optional dialect of the Node Expressions document; see section 5. |
+| Decimal lexical forms in the node expression tests | Six tests expect `4.0`-style decimals; see section 5. Either raise it upstream or decide to write decimals that way. |
+| Derived values through `sh:node` | `shnex:pathValues` only finds property shapes one `sh:property` step below a shape with targets; see section 5. |
 | Query cost | Each execution clones and rewrites the query algebra, and `spareval` re-optimises it. Fine so far (see section 4); if a profile says otherwise, cache the rewritten algebra per shape and bind through a custom function instead of `VALUES`. |
 
 ## 9. Known limitations of the current build
 
-- Core and SHACL-SPARQL; everything else is a failure of kind `unsupported`.
+- Core, SHACL-SPARQL and node expressions; inference rules, custom targets
+  (`sh:target`) and the rest are a failure of kind `unsupported`.
+- Dynamic SHACL is not implemented: a blank node as the value of a Core
+  parameter such as `sh:minInclusive` is ill-formed, not an expression.
+- A build without the `sparql` feature reports the `sparql:` functions,
+  `shnex:min`, `shnex:max`, `shnex:sum` and `shnex:orderBy` as unsupported.
 - Queries see one graph, the data graph, as the default graph. There are no
   named graphs and the shapes graph cannot be queried.
+- A SPARQL function declared in the shapes graph is not called with an
+  argument that is a blank node, and the IRI `urn:x-shacl-rs:unbound` as an
+  argument means "no value".
 - An IRI that starts with `urn:x-shacl-rs:bnode:` in a query is read by the
   SPARQL evaluator as a blank node (section 4).
 - `sh:detail` is produced for `sh:node`, `sh:and`, `sh:or`, `sh:someValue`,

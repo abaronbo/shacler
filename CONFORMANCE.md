@@ -20,16 +20,31 @@ graph uses a feature the engine reports as not implemented.
 | `core/validation-reports` | 3 | 3 | 0 | 0 |
 | `inference-rules` | 42 | 0 | 0 | 42 |
 | `inference-rules/rdfs` | 6 | 0 | 0 | 6 |
-| `node-expr/constraints` | 8 | 0 | 0 | 8 |
-| `node-expr/custom` | 22 | 0 | 0 | 22 |
-| `node-expr/shnex` | 142 | 0 | 0 | 142 |
-| `node-expr/shnex-sparql` | 112 | 0 | 0 | 112 |
+| `node-expr/constraints` | 8 | 8 | 0 | 0 |
+| `node-expr/custom` | 22 | 22 | 0 | 0 |
+| `node-expr/shnex` | 142 | 142 | 0 | 0 |
+| `node-expr/shnex-sparql` | 112 | 112 | 0 | 0 |
 | `sparql/component` | 7 | 7 | 0 | 0 |
-| `sparql/functions` | 5 | 0 | 0 | 5 |
+| `sparql/functions` | 5 | 5 | 0 | 0 |
 | `sparql/node` | 14 | 14 | 0 | 0 |
 | `sparql/pre-binding` | 13 | 13 | 0 | 0 |
 | `sparql/property` | 5 | 5 | 0 | 0 |
 | `sparql/scope-interactions` | 55 | 55 | 0 | 0 |
 | `sparql/targets` | 1 | 1 | 0 | 0 |
 | `ui/ordering` | 4 | 0 | 0 | 4 |
-| **Total** | **609** | **268** | **0** | **341** |
+| **Total** | **609** | **557** | **0** | **52** |
+
+## Passing by value
+
+The output nodes of a node expression are compared with the expected
+nodes as RDF terms, with one exception: two `xsd:decimal` literals with
+the same value are the same node. These tests pass only because of it:
+the suite expects a lexical form such as `4.0` where the engine, like
+XSD 1.1, writes `4`.
+
+- `node-expr/shnex-sparql/ceil-example`
+- `node-expr/shnex-sparql/divide-example`
+- `node-expr/shnex-sparql/floor-example`
+- `node-expr/shnex-sparql/round-example`
+- `node-expr/shnex-sparql/seconds-example`
+- `node-expr/shnex/sum-totalRevenue`

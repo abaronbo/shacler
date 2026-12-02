@@ -6,11 +6,5 @@
 # counted in the pass table. A test listed by its exact id that starts passing
 # makes `cargo test` fail until the line is removed.
 
-"sparql/functions/blankNodeArgument-001" = "SPARQL functions declared with node expressions are milestone M5"
-"sparql/functions/instanceCount-example" = "SPARQL functions declared with node expressions are milestone M5"
-"sparql/functions/langLabelCount-example" = "SPARQL functions declared with node expressions are milestone M5"
-"sparql/functions/singleInstanceOf-001" = "SPARQL functions declared with node expressions are milestone M5"
-"sparql/functions/spacedConcat-example" = "SPARQL functions declared with node expressions are milestone M5"
-"node-expr/" = "Node expressions are milestone M5"
 "inference-rules/" = "Inference rules are milestone M6"
 "ui/" = "UI ordering is milestone M6"

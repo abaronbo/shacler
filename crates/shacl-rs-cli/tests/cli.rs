@@ -105,6 +105,24 @@ fn sparql_constraints_and_components_are_validated() {
 }
 
 #[test]
+fn node_expressions_are_evaluated() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/library.ttl");
+    let output = run(&["validate", "--data", file.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = stdout(&output);
+    assert!(text.starts_with("Conforms: false (3 results)"), "{text}");
+    for expected in [
+        // A derived value, an expression constraint with a custom function,
+        // and a shape that the data chooses.
+        "A member may have at most 2 books on loan.",
+        "Violation at <http://example.com/ben>, path <http://example.com/borrowed>",
+        "constraint: <http://example.com/ReferenceShape>",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+}
+
+#[test]
 fn problems_exit_with_2() {
     let output = run(&["validate", "--data", "/no/such/file.ttl"]);
     assert_eq!(output.status.code(), Some(2));

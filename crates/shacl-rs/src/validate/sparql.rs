@@ -2,20 +2,14 @@
 //! SPARQL-based constraint components and the query-based node expressions.
 
 use super::components::Context;
+use super::expr::Scope;
 use super::{Check, Finding, Run, Sink, fail};
-use crate::error::{Failure, FailureKind};
+use crate::error::FailureKind;
 use crate::ir::ConstraintKind;
 use crate::literal;
 use crate::path::Path;
 use crate::rdf::{Literal, Term};
-use crate::sparql::{Query, Solution};
-
-fn query_failure(error: String) -> Failure {
-    fail(
-        FailureKind::Sparql,
-        format!("the query could not be evaluated: {error}"),
-    )
-}
+use crate::sparql::{self, Query, Solution};
 
 impl Run<'_> {
     /// Validates the value nodes against a constraint whose validator is a
@@ -24,10 +18,8 @@ impl Run<'_> {
         match &cx.constraint.kind {
             ConstraintKind::Sparql(constraint) => {
                 let prebound = [("this", cx.focus)];
-                let rows = constraint
-                    .query
-                    .select(self.data, &prebound)
-                    .map_err(query_failure)?;
+                let rows =
+                    self.query(|engine, data| constraint.query.select(engine, data, &prebound))?;
                 self.report_solutions(cx, sink, &rows, &prebound, Some(&constraint.node))
             }
             ConstraintKind::Component(constraint) => {
@@ -39,19 +31,15 @@ impl Run<'_> {
                         .map(|(name, value)| (name.as_str(), value)),
                 );
                 if !constraint.ask {
-                    let rows = constraint
-                        .query
-                        .select(self.data, &prebound)
-                        .map_err(query_failure)?;
+                    let rows = self
+                        .query(|engine, data| constraint.query.select(engine, data, &prebound))?;
                     return self.report_solutions(cx, sink, &rows, &prebound, None);
                 }
                 // An ASK validator says whether one value node conforms.
                 for value in cx.values {
                     prebound.push(("value", value));
-                    let conforms = constraint
-                        .query
-                        .ask(self.data, &prebound)
-                        .map_err(query_failure)?;
+                    let conforms =
+                        self.query(|engine, data| constraint.query.ask(engine, data, &prebound))?;
                     if !conforms {
                         self.report_solution(cx, sink, &Solution::default(), &prebound, None);
                     }
@@ -144,16 +132,60 @@ impl Run<'_> {
                 path,
                 messages,
                 source_constraint,
+                source_constraint_copy: &[],
                 details: Vec::new(),
             },
         );
     }
 
     /// Evaluates a select expression or SPARQL expr expression: the bindings
-    /// of the variable the query projects.
-    pub(super) fn eval_query(&self, query: &Query, focus: Option<&Term>) -> Check<Vec<Term>> {
-        let prebound: Vec<(&str, &Term)> = focus.map(|focus| ("this", focus)).into_iter().collect();
-        let rows = query.select(self.data, &prebound).map_err(query_failure)?;
+    /// of the variable the query projects. The focus node is pre-bound to
+    /// `$this`, and the variables of the scope under their names.
+    pub(super) fn eval_query(
+        &mut self,
+        query: &Query,
+        focus: Option<&Term>,
+        scope: Scope<'_>,
+    ) -> Check<Vec<Term>> {
+        let invalid = |name: &str| {
+            fail(
+                FailureKind::NodeExpression,
+                format!("the scope variable \"{name}\" cannot be pre-bound in a SPARQL query"),
+            )
+        };
+        // The arguments of a list parameter function are $arg0, $arg1, ...
+        let positions: Vec<String> = match scope {
+            Scope::List(arguments) => (0..arguments.len()).map(|i| format!("arg{i}")).collect(),
+            _ => Vec::new(),
+        };
+        let mut prebound: Vec<(&str, &Term)> =
+            focus.map(|focus| ("this", focus)).into_iter().collect();
+        match scope {
+            Scope::Empty => {}
+            Scope::Vars(variables) => {
+                for (name, term) in variables {
+                    if *name == "this" || !sparql::is_variable_name(name) {
+                        return Err(invalid(name));
+                    }
+                    prebound.push((name, term));
+                }
+            }
+            Scope::List(arguments) => {
+                for (name, argument) in positions.iter().zip(arguments) {
+                    if let Some(term) = argument {
+                        prebound.push((name, term));
+                    }
+                }
+            }
+            // The key of such an argument is an IRI, and "arg" followed by
+            // an IRI is not a variable name.
+            Scope::Named(arguments) => {
+                if let Some((parameter, _)) = arguments.first() {
+                    return Err(invalid(&format!("arg{}", parameter.as_str())));
+                }
+            }
+        }
+        let rows = self.query(|engine, data| query.select(engine, data, &prebound))?;
         let Some(variable) = query.projected().first() else {
             return Ok(Vec::new());
         };

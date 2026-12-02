@@ -138,3 +138,68 @@ fn blank_focus_nodes_must_be_the_same_node() {
         "a different blank focus node must not match"
     );
 }
+
+#[test]
+fn a_blank_source_constraint_is_compared_by_its_description() {
+    let result = |constraint: &str| {
+        with_results(
+            false,
+            &[&RESULT.replace(
+                "sh:value 1 ;",
+                &format!("sh:value 1 ; sh:sourceConstraint {constraint} ;"),
+            )],
+        )
+    };
+    let expected = result("[ ex:count [ ex:of ex:p ] ]");
+    // A copy with other blank nodes is the same constraint.
+    check(&expected, &result("[ ex:count [ ex:of ex:p ] ]")).unwrap();
+    for (name, constraint) in [
+        ("other structure", "[ ex:count [ ex:of ex:q ] ]"),
+        ("extra triple", "[ ex:count [ ex:of ex:p ] ; ex:more 1 ]"),
+        ("an IRI", "ex:Constraint"),
+    ] {
+        assert!(
+            check(&expected, &result(constraint)).is_err(),
+            "{name} should be rejected"
+        );
+    }
+    // An IRI is compared as the node it is.
+    check(&result("ex:Constraint"), &result("ex:Constraint")).unwrap();
+    assert!(check(&result("ex:Constraint"), &result("ex:Other")).is_err());
+}
+
+#[test]
+fn output_nodes_are_compared_as_terms_in_order() {
+    use shacl_rs_testsuite::compare::same_nodes;
+    let nodes = |turtle: &str| -> Vec<Term> {
+        let graph = shacl_rs::io::parse_turtle(
+            &format!("{PREFIXES} @prefix xsd: <http://www.w3.org/2001/XMLSchema#> . ex:l ex:is ( {turtle} ) ."),
+            None,
+        )
+        .unwrap();
+        let head = graph
+            .object(&named("http://ex/l").into(), "http://ex/is")
+            .unwrap();
+        graph.list(&head).unwrap()
+    };
+    let same = |expected: &str, actual: &str, ignore_order: bool| {
+        same_nodes(&nodes(expected), &nodes(actual), ignore_order, false)
+    };
+    assert!(same("1 2 ex:a", "1 2 ex:a", false));
+    assert!(!same("1 2 ex:a", "2 1 ex:a", false), "order matters");
+    assert!(same("1 2 ex:a", "ex:a 2 1", true));
+    assert!(!same("1 1 2", "1 2 2", true), "occurrences are counted");
+    assert!(!same("1 2", "1 2 2", true));
+    assert!(!same("1", "'1'", false));
+    assert!(!same("1", "01", false), "integers are compared as terms");
+    assert!(!same("1", "1.0", false), "other datatype");
+    assert!(
+        !same("1e0", "1.0e0", false),
+        "doubles are compared as terms"
+    );
+    // The one exception: decimals with the same value.
+    assert!(same("4.0", "4.00", false));
+    assert!(same("'00'^^xsd:decimal", "0.0", true));
+    assert!(!same("4.0", "4.1", false));
+    assert!(!same_nodes(&nodes("4.0"), &nodes("4.00"), false, true));
+}

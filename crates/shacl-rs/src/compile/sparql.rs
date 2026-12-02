@@ -1,29 +1,30 @@
 //! Compiling the SHACL-SPARQL parts of a shapes graph: prefix declarations,
-//! `sh:sparql` constraints, SPARQL-based constraint components and the two
-//! query-based node expressions.
+//! `sh:sparql` constraints and SPARQL-based constraint components. The two
+//! query-based node expressions are compiled with the other expressions.
 
 use std::collections::{BTreeMap, HashSet};
 
 use super::{Builder, Meta, is_node, local, subclasses};
-use crate::ir::{ComponentConstraint, Constraint, ConstraintKind, Expr, SparqlConstraint};
+use crate::ir::{ComponentConstraint, Constraint, ConstraintKind, SparqlConstraint};
 use crate::literal;
 use crate::rdf::{Graph, Literal, NamedNode, Term, named};
-use crate::sparql::{self, Form, Query, QueryError};
+use crate::sparql::{self, Declared, Form, Query, QueryError};
 use crate::vocab::{owl, rdf, sh, xsd};
 
 /// Names a parameter cannot have, because the validators use them.
 const RESERVED_NAMES: [&str; 6] = ["this", "path", "PATH", "value", "message", "failure"];
 
-const NO_SPARQL: &str = "this build of shacl-rs has no SPARQL support (cargo feature `sparql`)";
+pub(super) const NO_SPARQL: &str =
+    "this build of shacl-rs has no SPARQL support (cargo feature `sparql`)";
 
 /// Terms in a stable order, so nothing depends on index internals.
-fn sorted(mut terms: Vec<Term>) -> Vec<Term> {
+pub(super) fn sorted(mut terms: Vec<Term>) -> Vec<Term> {
     terms.sort_by_cached_key(|t| (t.is_blank_node(), t.to_string()));
     terms
 }
 
 /// The text of a query: a literal of datatype `xsd:string`.
-fn query_text(term: &Term) -> Option<&str> {
+pub(super) fn query_text(term: &Term) -> Option<&str> {
     match term {
         Term::Literal(literal) if literal.datatype().as_str() == xsd::STRING => {
             Some(literal.value())
@@ -47,10 +48,12 @@ pub(super) struct Prefixes<'a> {
     graph: &'a Graph,
     /// The declarations that apply to a query without `sh:prefixes`.
     fallback: Result<Vec<(String, String)>, String>,
+    /// The functions the shapes graph declares, which queries may call.
+    declared: &'a Declared,
 }
 
 impl<'a> Prefixes<'a> {
-    pub fn new(graph: &'a Graph) -> Self {
+    pub fn new(graph: &'a Graph, declared: &'a Declared) -> Self {
         // Without sh:prefixes, a query gets the declarations made at the
         // graph's ontology or shapes-graph nodes.
         let classes = subclasses(
@@ -69,6 +72,7 @@ impl<'a> Prefixes<'a> {
         Self {
             graph,
             fallback: declarations(graph, owners),
+            declared,
         }
     }
 
@@ -91,19 +95,19 @@ impl<'a> Prefixes<'a> {
     }
 
     /// Parses the query at `node` with the prefixes that apply to it.
-    fn parse(
+    pub(super) fn parse(
         &self,
         node: &Term,
         text: &str,
         form: Form,
         prebound: &[&str],
     ) -> Result<Query, QueryError> {
-        Query::parse(text, &self.of(node)?, form, prebound)
+        Query::parse(text, &self.of(node)?, form, prebound, self.declared)
     }
 }
 
 /// Puts what the query belongs to in front of an error's message.
-fn located(error: QueryError, place: impl std::fmt::Display) -> QueryError {
+pub(super) fn located(error: QueryError, place: impl std::fmt::Display) -> QueryError {
     QueryError {
         message: format!("{place}: {}", error.message),
         ..error
@@ -525,50 +529,6 @@ impl Builder<'_> {
                     messages,
                     deactivated: reified.deactivated,
                 });
-            }
-        }
-    }
-
-    /// True if the node is a select expression or a SPARQL expr expression.
-    pub(super) fn is_query_expression(&self, node: &Term) -> bool {
-        let graph = self.context.graph;
-        graph.object(node, sh::SELECT).is_some() || graph.object(node, sh::SPARQL_EXPR).is_some()
-    }
-
-    /// `[ sh:select "..." ]` or `[ sh:sparqlExpr "..." ]` as a node expression.
-    pub(super) fn query_expression(&mut self, predicate: &str, node: &Term) -> Option<Expr> {
-        if !sparql::AVAILABLE {
-            self.no_sparql();
-            return None;
-        }
-        let context = self.context;
-        let selects = context.graph.objects(node, sh::SELECT);
-        let exprs = context.graph.objects(node, sh::SPARQL_EXPR);
-        let text = match (selects.as_slice(), exprs.as_slice()) {
-            ([select], []) => query_text(select).map(str::to_owned),
-            ([], [expr]) => query_text(expr).map(|e| format!("SELECT ({e} AS ?result) WHERE {{}}")),
-            _ => None,
-        };
-        let Some(text) = text else {
-            self.ill(format!(
-                "{}: a SPARQL node expression needs exactly one sh:select or sh:sparqlExpr, a string",
-                local(predicate)
-            ));
-            return None;
-        };
-        let parsed = context.prefixes.parse(node, &text, Form::Select, &["this"]);
-        match parsed {
-            Ok(query) if query.projected().len() == 1 => Some(Expr::Select(Box::new(query))),
-            Ok(_) => {
-                self.ill(format!(
-                    "{}: the query of a select expression must have exactly one variable in its SELECT clause",
-                    local(predicate)
-                ));
-                None
-            }
-            Err(e) => {
-                self.reject(&located(e, local(predicate)));
-                None
             }
         }
     }

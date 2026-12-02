@@ -26,9 +26,15 @@ pub struct ValidationResult {
     pub severity: NamedNode,
     /// The constraint component that produced the result.
     pub source_constraint_component: NamedNode,
-    /// The SPARQL-based constraint that produced the result: the value of
-    /// `sh:sparql`. `None` for every other kind of constraint.
+    /// `sh:sourceConstraint`: the value of `sh:sparql` or `sh:expression`
+    /// that produced the result, or the shape that `sh:nodeByExpression`
+    /// computed. `None` for every other kind of constraint.
     pub source_constraint: Option<Term>,
+    /// For a result of `sh:expression` whose expression is a blank node: the
+    /// triples of the shapes graph that describe the expression. They go
+    /// into the results graph with the result, so the expression can be
+    /// read without the shapes graph.
+    pub source_constraint_triples: Vec<Triple>,
     /// The shape the focus node was validated against.
     pub source_shape: Term,
     /// The path of the property shape, or the offending predicate for `sh:closed`.
@@ -171,6 +177,7 @@ impl ValidationResult {
         );
         if let Some(constraint) = &self.source_constraint {
             add(sh::SOURCE_CONSTRAINT, constraint.clone());
+            nested.extend(self.source_constraint_triples.iter().cloned());
         }
         add(sh::SOURCE_SHAPE, self.source_shape.clone());
         for message in &self.messages {
@@ -212,7 +219,8 @@ impl ValidationReport {
     /// `datatype` and, where present, `language` and `direction`) or `triple`
     /// (with `subject`, `predicate` and `object`). `resultPath` is a SPARQL
     /// property path, or `null`. `sourceConstraint` is the term of the
-    /// `sh:sparql` constraint that produced the result, or `null`.
+    /// `sh:sparql` constraint or `sh:expression` that produced the result,
+    /// or the shape `sh:nodeByExpression` computed, or `null`.
     /// `conformanceDisallows` is `null` when the default set was used.
     pub fn to_json(&self) -> String {
         let mut out = String::new();

@@ -149,12 +149,29 @@ fn a_broken_target_declaration_is_not_skipped_silently() {
 fn features_outside_core_are_reported_as_unsupported() {
     for feature in [
         "sh:rule [ a sh:TripleRule ; sh:subject sh:this ; sh:predicate ex:q ; sh:object 1 ]",
-        "sh:expression [ sh:path ex:p ]",
-        "sh:targetNode [ sh:path ex:p ]",
+        "sh:target [ a ex:SomeTarget ]",
     ] {
         let shapes = format!("ex:S a sh:NodeShape ; sh:targetNode ex:a ; {feature} .");
         let failure = run(&shapes, "ex:a ex:p 1 .").unwrap_err();
         assert_eq!(failure.kind(), FailureKind::Unsupported, "{feature}");
+    }
+}
+
+#[test]
+fn a_blank_node_that_is_no_node_expression_is_ill_formed() {
+    for feature in [
+        "sh:expression [ sh:path ex:p ]",
+        "sh:targetNode [ sh:path ex:p ]",
+        "sh:deactivated [ ex:unknown 1 ]",
+    ] {
+        let shapes = format!("ex:S a sh:NodeShape ; sh:targetNode ex:a ; {feature} .");
+        let failure = run(&shapes, "ex:a ex:p 1 .").unwrap_err();
+        assert_eq!(
+            failure.kind(),
+            FailureKind::IllFormedShapesGraph,
+            "{feature}"
+        );
+        assert!(failure.message().contains("not a node expression"));
     }
 }
 

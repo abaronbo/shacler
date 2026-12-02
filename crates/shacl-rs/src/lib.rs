@@ -55,8 +55,9 @@ pub struct Options {
     /// Also read `rdfs:subClassOf` triples from the shapes graph when
     /// deciding whether a node is an instance of a class.
     pub subclass_of_in_shapes_graph: bool,
-    /// How deeply shapes may nest before validation fails with
-    /// [`FailureKind::ResourceLimit`] instead of exhausting the stack.
+    /// How deeply shapes and node expressions may nest before validation
+    /// fails with [`FailureKind::ResourceLimit`] instead of exhausting the
+    /// stack.
     pub max_depth: usize,
     /// Give results a generated `sh:resultMessage` when their shape declares
     /// no `sh:message`.
@@ -152,6 +153,65 @@ pub fn validate(
     options: &Options,
 ) -> Result<ValidationReport, Failure> {
     validate::validate(data, &shapes.compiled, options)
+}
+
+/// A node expression of a shapes graph, ready to be evaluated.
+///
+/// Cloning is cheap.
+#[derive(Clone, Debug)]
+pub struct Expression {
+    compiled: Arc<ir::Compiled>,
+    expr: Arc<ir::Expr>,
+}
+
+impl Shapes {
+    /// Compiles the node expression at `node`, a node of the shapes graph.
+    ///
+    /// An IRI, literal or triple term is a constant. A blank node is read
+    /// from the shapes graph as a call of one of the functions of SHACL 1.2
+    /// Node Expressions, or of a function the shapes graph declares.
+    pub fn expression(&self, node: &Term) -> Result<Expression, Failure> {
+        match compile::expression(&self.compiled, node) {
+            Ok(expr) => Ok(Expression {
+                compiled: Arc::clone(&self.compiled),
+                expr: Arc::new(expr),
+            }),
+            Err(ir::Problem::IllFormed(message)) => {
+                Err(Failure::new(FailureKind::IllFormedShapesGraph, message))
+            }
+            Err(ir::Problem::Unsupported(message)) => {
+                Err(Failure::new(FailureKind::Unsupported, message))
+            }
+        }
+    }
+}
+
+/// Evaluates a node expression against a data graph and returns its output
+/// nodes, in order.
+///
+/// `focus_node` is the focus node of the evaluation; an expression that
+/// needs one fails without it. `scope` gives the variables that
+/// `shnex:var` can read, and that SPARQL-based expressions see pre-bound.
+/// The shapes graph the expression was compiled from supplies the shapes
+/// and functions it refers to.
+///
+/// `Err` is an evaluation failure: the expression has no output nodes, not
+/// even an empty list.
+pub fn evaluate(
+    data: &Graph,
+    expression: &Expression,
+    options: &Options,
+    focus_node: Option<&Term>,
+    scope: &[(String, Term)],
+) -> Result<Vec<Term>, Failure> {
+    validate::evaluate(
+        data,
+        &expression.compiled,
+        options,
+        &expression.expr,
+        focus_node,
+        scope,
+    )
 }
 
 /// Validates a single node against a single shape, ignoring the shape's targets.

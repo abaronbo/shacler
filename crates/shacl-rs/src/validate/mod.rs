@@ -1,10 +1,12 @@
 //! The validation run: targets, conformance checking and constraint dispatch.
 
 mod components;
+mod expr;
 mod sparql;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use crate::Options;
 use crate::error::{Failure, FailureKind};
@@ -12,9 +14,13 @@ use crate::ir::{Compiled, Constraint, Expr, Problem, Shape, ShapeId, Target};
 use crate::literal;
 use crate::message::default_message;
 use crate::path::Path;
-use crate::rdf::{Graph, Literal, NamedNode, Term, TermSet, named};
+use crate::rdf::{Graph, Literal, NamedNode, Term, TermSet, Triple, named};
 use crate::report::{ValidationReport, ValidationResult};
+use crate::sparql::Engine;
+
 use crate::vocab::{rdf, rdfs, sh};
+use expr::Scope;
+pub(crate) use expr::evaluate;
 
 /// Result type inside a run.
 pub(crate) type Check<T = ()> = Result<T, Failure>;
@@ -50,8 +56,12 @@ pub(super) struct Finding<'x> {
     pub details: Vec<ValidationResult>,
     /// Messages that take the place of the declared ones.
     pub messages: Option<Vec<Literal>>,
-    /// The `sh:sparql` constraint that produced the result.
+    /// `sh:sourceConstraint`: the `sh:sparql` constraint or `sh:expression`
+    /// that produced the result, or the shape `sh:nodeByExpression` found.
     pub source_constraint: Option<&'x Term>,
+    /// The triples that describe the source constraint if it is a blank
+    /// node.
+    pub source_constraint_copy: &'x [Triple],
 }
 
 /// A conformance check that is currently being computed.
@@ -66,6 +76,9 @@ struct Frame {
 /// global, so runs are independent of each other.
 pub(crate) struct Run<'a> {
     shapes: &'a Compiled,
+    /// The same shapes, as functions that are called from queries keep
+    /// them.
+    shared: &'a Arc<Compiled>,
     data: &'a Graph,
     options: &'a Options,
     /// Severities that make a node non-conforming.
@@ -88,12 +101,20 @@ pub(crate) struct Run<'a> {
     /// The (shape, node) pairs whose details are being collected.
     detail_active: HashSet<(ShapeId, Term)>,
     unique_values: HashMap<(ShapeId, usize), Rc<components::UniqueIndex>>,
+    /// The query engine, built when the first query runs.
+    engine: Option<Rc<Engine>>,
+    /// How many queries deep this run is: a function that a query calls
+    /// evaluates its body in a run of its own.
+    function_depth: usize,
+    /// A failure inside a function that a query called. The query only sees
+    /// an error; the failure waits here for the run that started the query.
+    pending: Arc<Mutex<Option<Failure>>>,
 }
 
 /// Validates `data` against `shapes`.
 pub(crate) fn validate(
     data: &Graph,
-    shapes: &Compiled,
+    shapes: &Arc<Compiled>,
     options: &Options,
 ) -> Result<ValidationReport, Failure> {
     let mut run = Run::new(data, shapes, options);
@@ -114,7 +135,7 @@ pub(crate) fn validate(
 /// Validates one node against one shape, ignoring the shape's targets.
 pub(crate) fn validate_node(
     data: &Graph,
-    shapes: &Compiled,
+    shapes: &Arc<Compiled>,
     options: &Options,
     focus: &Term,
     shape: &Term,
@@ -147,7 +168,7 @@ fn problem_failure(problem: &Problem) -> Failure {
 }
 
 impl<'a> Run<'a> {
-    fn new(data: &'a Graph, shapes: &'a Compiled, options: &'a Options) -> Self {
+    fn new(data: &'a Graph, shapes: &'a Arc<Compiled>, options: &'a Options) -> Self {
         let disallowed = options
             .conformance_disallows
             .clone()
@@ -160,6 +181,7 @@ impl<'a> Run<'a> {
         }
         Self {
             shapes,
+            shared: shapes,
             data,
             options,
             disallowed,
@@ -175,6 +197,9 @@ impl<'a> Run<'a> {
             detail_level: 0,
             detail_active: HashSet::new(),
             unique_values: HashMap::new(),
+            engine: None,
+            function_depth: 0,
+            pending: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -215,7 +240,7 @@ impl<'a> Run<'a> {
     fn collect_targets(&mut self, shape: &Shape, nodes: &mut TermSet) -> Check {
         for target in &shape.targets {
             match target {
-                Target::Node(expr) => nodes.extend(self.eval(expr, None)?),
+                Target::Node(expr) => nodes.extend(self.eval(expr, None, Scope::Empty)?),
                 Target::Class(class) => nodes.extend(self.instances_of(class)),
                 Target::SubjectsOf(p) => nodes.extend(
                     self.data
@@ -241,17 +266,9 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Evaluates a node expression.
-    fn eval(&mut self, expr: &Expr, focus: Option<&Term>) -> Check<Vec<Term>> {
-        match expr {
-            Expr::Constant(term) => Ok(vec![term.clone()]),
-            Expr::Select(query) => self.eval_query(query, focus),
-        }
-    }
-
     /// Evaluates an expression that must produce exactly `true` or `false`.
     fn eval_flag(&mut self, expr: &Expr, focus: &Term) -> Check<bool> {
-        let output = self.eval(expr, Some(focus))?;
+        let output = self.eval(expr, Some(focus), Scope::Empty)?;
         match output.as_slice() {
             [single] if literal::is_true(single) => Ok(true),
             [single] if literal::is_false(single) => Ok(false),
@@ -431,11 +448,11 @@ impl<'a> Run<'a> {
         };
         let mut values = path.eval(self.data, focus);
         if let Some(expr) = &shape.values {
-            values.extend(self.eval(expr, Some(focus))?);
+            values.extend(self.eval(expr, Some(focus), Scope::Empty)?);
         }
         if values.is_empty() {
             if let Some(expr) = &shape.default_value {
-                values.extend(self.eval(expr, Some(focus))?);
+                values.extend(self.eval(expr, Some(focus), Scope::Empty)?);
             }
         }
         Ok(values)
@@ -524,6 +541,7 @@ impl<'a> Run<'a> {
                         self.shapes,
                         constraint,
                         finding.path.as_ref(),
+                        finding.source_constraint,
                     )));
                 }
                 results.push(ValidationResult {
@@ -531,6 +549,7 @@ impl<'a> Run<'a> {
                     severity,
                     source_constraint_component: constraint.component.clone(),
                     source_constraint: finding.source_constraint.cloned(),
+                    source_constraint_triples: finding.source_constraint_copy.to_vec(),
                     source_shape: shape.node.clone(),
                     result_path: finding.path.or_else(|| shape.path.clone()),
                     value: finding.value.cloned(),

@@ -98,6 +98,7 @@ pub(crate) fn default_message(
     shapes: &Compiled,
     constraint: &Constraint,
     path: Option<&Path>,
+    source_constraint: Option<&Term>,
 ) -> String {
     use ConstraintKind as K;
     match &constraint.kind {
@@ -229,6 +230,18 @@ pub(crate) fn default_message(
                 display_iri(n.as_str())
             ),
             _ => "The node is reported by a SPARQL constraint".to_owned(),
+        },
+        K::Expression(_) => {
+            "The expression of the constraint must be true for the value".to_owned()
+        }
+        K::NodeByExpression(_) => match source_constraint {
+            Some(Term::NamedNode(shape)) => {
+                format!(
+                    "Value must conform to shape {}",
+                    display_iri(shape.as_str())
+                )
+            }
+            _ => "Value must conform to the shapes of sh:nodeByExpression".to_owned(),
         },
         K::Component(component) => {
             let parameters: Vec<String> = component

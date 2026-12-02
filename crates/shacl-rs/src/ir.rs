@@ -2,31 +2,135 @@
 //!
 //! A shapes graph is compiled once into this immutable model; validation then
 //! never looks at shape triples again (except for `sh:closed sh:ByTypes`,
-//! which is defined as a walk over the shapes graph).
+//! which is defined as a walk over the shapes graph, and for a node
+//! expression that is handed to the engine after compilation).
 
 use std::collections::{HashMap, HashSet};
 
 use regex::Regex;
 
 use crate::path::Path;
-use crate::rdf::{Graph, Literal, NamedNode, Term};
-use crate::sparql::Query;
+use crate::rdf::{Graph, Literal, NamedNode, Term, Triple};
+use crate::sparql::{Aggregate, Declared, Query, SparqlFunction};
 
 /// Index of a shape in [`Compiled::shapes`].
 pub(crate) type ShapeId = usize;
 
+/// Index of a custom function in [`Compiled::functions`].
+pub(crate) type FunctionId = usize;
+
+/// The key of an arg expression.
+#[derive(Clone, Debug)]
+pub(crate) enum ArgKey {
+    /// `shnex:arg 0`: an argument of a custom list parameter function.
+    Index(usize),
+    /// `shnex:arg ex:param`: an argument of a custom named parameter function.
+    Name(NamedNode),
+}
+
 /// A node expression.
 ///
-/// SHACL Core only has constants and SHACL-SPARQL adds the two query-based
-/// expressions; the function library of the Node Expressions document will
-/// add more variants here.
+/// The variants follow the function library of SHACL 1.2 Node Expressions,
+/// plus the two query-based expressions of SHACL-SPARQL. An expression is
+/// evaluated for a focus node and a scope, and produces a list of nodes in
+/// which order and duplicates matter.
 #[derive(Clone, Debug)]
 pub(crate) enum Expr {
     /// An IRI, literal or triple term that evaluates to itself.
     Constant(Term),
+    /// A blank node without triples: no nodes.
+    Empty,
+    /// A list of constants.
+    List(Vec<Term>),
+    /// `shnex:var`
+    Var(String),
+    /// `shnex:arg`
+    Arg(ArgKey),
+    /// `shnex:pathValues`, from the node `focus` produces or else from the
+    /// focus node.
+    PathValues {
+        path: Path,
+        focus: Option<Box<Expr>>,
+    },
+    /// `shnex:exists`
+    Exists(Box<Expr>),
+    /// `shnex:if`
+    If {
+        condition: Box<Expr>,
+        then: Option<Box<Expr>>,
+        otherwise: Option<Box<Expr>>,
+    },
+    /// `shnex:distinct`
+    Distinct(Box<Expr>),
+    /// `shnex:intersection`
+    Intersection(Vec<Expr>),
+    /// `shnex:concat`
+    Concat(Vec<Expr>),
+    /// `shnex:remove`
+    Remove { nodes: Box<Expr>, remove: Box<Expr> },
+    /// `shnex:filterShape`
+    FilterShape { nodes: Box<Expr>, shape: ShapeId },
+    /// `shnex:limit`
+    Limit { nodes: Box<Expr>, limit: usize },
+    /// `shnex:offset`
+    Offset { nodes: Box<Expr>, offset: usize },
+    /// `shnex:orderBy`
+    OrderBy {
+        nodes: Box<Expr>,
+        key: Box<Expr>,
+        descending: bool,
+    },
+    /// `shnex:flatMap`; without `nodes`, the input is the focus node.
+    FlatMap {
+        nodes: Option<Box<Expr>>,
+        map: Box<Expr>,
+    },
+    /// `shnex:findFirst`; without `nodes`, the input is the focus node.
+    FindFirst {
+        nodes: Option<Box<Expr>>,
+        shape: ShapeId,
+    },
+    /// `shnex:matchAll`; without `nodes`, the input is the focus node.
+    MatchAll {
+        nodes: Option<Box<Expr>>,
+        shape: ShapeId,
+    },
+    /// `shnex:count`
+    Count(Box<Expr>),
+    /// `shnex:min`, `shnex:max` and `shnex:sum`
+    Aggregate(Aggregate, Box<Expr>),
+    /// `shnex:instancesOf`
+    InstancesOf(Box<Expr>),
+    /// `shnex:nodesMatching`
+    NodesMatching(ShapeId),
+    /// `shnex:conformsToShape ( node shape )`
+    ConformsToShape(Box<Expr>, Box<Expr>),
+    /// One of the `sparql:` functions, applied to its arguments.
+    Sparql(Box<SparqlFunction>, Vec<Expr>),
+    /// A custom list parameter function, applied to its arguments.
+    CallList {
+        function: FunctionId,
+        arguments: Vec<Expr>,
+    },
+    /// A custom named parameter function with the argument expressions the
+    /// call gives for its parameters.
+    CallNamed {
+        function: FunctionId,
+        arguments: Vec<(NamedNode, Expr)>,
+    },
     /// `sh:select` or `sh:sparqlExpr`: the bindings of the only variable the
-    /// query projects, with the focus node pre-bound to `$this`.
+    /// query projects, with the focus node pre-bound to `$this` and the scope
+    /// variables pre-bound under their names.
     Select(Box<Query>),
+}
+
+/// A custom node expression function declared in the shapes graph: an IRI
+/// with a `sh:bodyExpression`.
+#[derive(Clone, Debug)]
+pub(crate) struct Function {
+    pub iri: NamedNode,
+    /// The body, or why it cannot be used.
+    pub body: Result<Expr, Problem>,
 }
 
 /// The value of `sh:sparql`: a SPARQL-based constraint.
@@ -37,6 +141,18 @@ pub(crate) struct SparqlConstraint {
     /// The `sh:select` query, with `$PATH` already replaced for a property
     /// shape.
     pub query: Query,
+}
+
+/// The value of `sh:expression`: a node expression that must produce exactly
+/// `true` for every value node.
+#[derive(Clone, Debug)]
+pub(crate) struct ExpressionConstraint {
+    /// The expression's node in the shapes graph, for `sh:sourceConstraint`.
+    pub node: Term,
+    /// The triples that describe `node` if it is a blank node: its deep copy
+    /// for the results graph.
+    pub copy: Vec<Triple>,
+    pub expr: Expr,
 }
 
 /// A constraint of a SPARQL-based constraint component: the parameter values
@@ -204,6 +320,10 @@ pub(crate) enum ConstraintKind {
     UniqueValuesFor(Vec<NamedNode>),
     Sparql(Box<SparqlConstraint>),
     Component(Box<ComponentConstraint>),
+    Expression(Box<ExpressionConstraint>),
+    /// `sh:nodeByExpression`: the expression produces the shapes that each
+    /// value node must conform to.
+    NodeByExpression(Box<Expr>),
 }
 
 impl ConstraintKind {
@@ -231,6 +351,11 @@ impl ConstraintKind {
     pub fn runs_query(&self) -> bool {
         matches!(self, Self::Sparql(_) | Self::Component(_))
     }
+
+    /// True for the components whose validator evaluates a node expression.
+    pub fn evaluates_expression(&self) -> bool {
+        matches!(self, Self::Expression(_) | Self::NodeByExpression(_))
+    }
 }
 
 /// A compiled shapes graph.
@@ -244,4 +369,30 @@ pub(crate) struct Compiled {
     pub class_types: HashSet<Term>,
     /// `sh:NodeShape` and its subclasses in the shapes graph.
     pub node_shape_types: HashSet<Term>,
+    /// The custom node expression functions the shapes graph declares.
+    pub functions: Vec<Function>,
+    /// How node expressions in the graph refer to those functions.
+    pub function_index: FunctionIndex,
+    /// For each predicate, the property shapes with that predicate as path
+    /// that derive values with `sh:values` or `sh:defaultValue`.
+    pub derived: HashMap<NamedNode, Vec<ShapeId>>,
+    /// For each shape, the shapes that refer to it with `sh:property`.
+    pub parents: Vec<Vec<ShapeId>>,
+}
+
+/// The names under which the custom functions of a shapes graph are called.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FunctionIndex {
+    /// List parameter functions by their IRI, which is the property a call
+    /// uses.
+    pub list: HashMap<String, FunctionId>,
+    /// Named parameter functions by the properties of their key parameters.
+    pub keys: HashMap<String, FunctionId>,
+    /// The parameters of each named parameter function, by function.
+    pub parameters: HashMap<FunctionId, Vec<NamedNode>>,
+    /// Declarations that break a syntax rule, by function.
+    pub problems: HashMap<FunctionId, String>,
+    /// The list parameter functions that queries can call as SPARQL
+    /// functions, with the parameters they declare as optional.
+    pub declared: Declared,
 }

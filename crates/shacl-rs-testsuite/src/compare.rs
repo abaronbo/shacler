@@ -12,14 +12,14 @@ use std::collections::{HashMap, HashSet};
 use oxrdf::dataset::CanonicalizationAlgorithm;
 use shacl_rs::Path;
 use shacl_rs::rdf::{BlankNode, Graph, NamedNode, NamedOrBlankNode, Term, Triple, named};
-use shacl_rs::vocab::{rdf, sh};
+use shacl_rs::vocab::{rdf, sh, xsd};
 
 /// Result properties that take part in the comparison, besides
-/// `sh:resultPath` and `sh:resultMessage`, which get special treatment.
-const RESULT_PROPERTIES: [&str; 6] = [
+/// `sh:resultPath`, `sh:sourceConstraint` and `sh:resultMessage`, which get
+/// special treatment.
+const RESULT_PROPERTIES: [&str; 5] = [
     sh::FOCUS_NODE,
     sh::RESULT_SEVERITY,
-    sh::SOURCE_CONSTRAINT,
     sh::SOURCE_CONSTRAINT_COMPONENT,
     sh::SOURCE_SHAPE,
     sh::VALUE,
@@ -103,6 +103,24 @@ pub fn normalize(graph: &Graph, report: &Term, keep_messages: &HashSet<Term>) ->
                 triples.push(Triple::new(node.clone(), named(sh::RESULT_MESSAGE), value));
             }
         }
+        for value in graph.objects(&result, sh::SOURCE_CONSTRAINT) {
+            // A blank node here is a deep copy of the constraint: the copies
+            // on the two sides are different nodes with the same structure.
+            // Without a description to copy, it is a node of the shapes
+            // graph and has to be that very node.
+            fields.push(format!("sourceConstraint={value}"));
+            let copy = if value.is_blank_node() && !graph.outgoing(&value).is_empty() {
+                let mut copies = HashMap::new();
+                copy_path(graph, &value, &mut copies, &mut fresh, &mut triples)
+            } else {
+                skolem(&value)
+            };
+            triples.push(Triple::new(
+                node.clone(),
+                named(sh::SOURCE_CONSTRAINT),
+                copy,
+            ));
+        }
         for value in graph.objects(&result, sh::RESULT_PATH) {
             // Each result gets its own copy of the path structure, so shared
             // path nodes in either graph do not affect the comparison.
@@ -130,7 +148,8 @@ pub fn normalize(graph: &Graph, report: &Term, keep_messages: &HashSet<Term>) ->
     }
 }
 
-/// Copies the blank-node structure of a path, giving each blank node a fresh one.
+/// Copies the blank-node structure of a path or a constraint, giving each
+/// blank node a fresh one.
 fn copy_path(
     graph: &Graph,
     node: &Term,
@@ -234,6 +253,51 @@ fn multiset_diff(expected: &[String], actual: &[String]) -> (Vec<String>, Vec<St
     missing.sort();
     unexpected.sort();
     (missing, unexpected)
+}
+
+/// True if two terms are the same node for a node expression test: the same
+/// RDF term or, unless `strict`, two `xsd:decimal` literals with the same
+/// value.
+///
+/// The second case is there because the suite writes some expected decimals
+/// in a lexical form that SPARQL does not prescribe, such as `4.0` for what
+/// `ceil(3.2)` returns: a result of `"4"^^xsd:decimal` is that same number.
+pub fn same_node(expected: &Term, actual: &Term, strict: bool) -> bool {
+    if expected == actual {
+        return true;
+    }
+    let (Term::Literal(e), Term::Literal(a)) = (expected, actual) else {
+        return false;
+    };
+    !strict
+        && e.datatype().as_str() == xsd::DECIMAL
+        && a.datatype().as_str() == xsd::DECIMAL
+        && shacl_rs::literal::compare(expected, actual) == Some(std::cmp::Ordering::Equal)
+}
+
+/// Compares the output nodes of a node expression with the expected list:
+/// the same nodes with the same number of occurrences, and in the same
+/// order unless `ignore_order` is set.
+pub fn same_nodes(expected: &[Term], actual: &[Term], ignore_order: bool, strict: bool) -> bool {
+    if expected.len() != actual.len() {
+        return false;
+    }
+    if !ignore_order {
+        return expected
+            .iter()
+            .zip(actual)
+            .all(|(e, a)| same_node(e, a, strict));
+    }
+    let mut unmatched: Vec<&Term> = actual.iter().collect();
+    expected.iter().all(
+        |e| match unmatched.iter().position(|a| same_node(e, a, strict)) {
+            Some(position) => {
+                unmatched.swap_remove(position);
+                true
+            }
+            None => false,
+        },
+    )
 }
 
 /// Checks the comparison machinery on one expected report: the report must be

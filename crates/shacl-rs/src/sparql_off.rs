@@ -5,13 +5,77 @@
 //! no query can be made: the compiler checks [`AVAILABLE`] first and reports
 //! shapes that need SPARQL as unsupported.
 
+use std::collections::HashMap;
+
 use crate::path::Path;
-use crate::rdf::{Graph, Term};
+use crate::rdf::{Graph, NamedNode, Term};
 
 /// False: this build cannot run SPARQL queries.
 pub(crate) const AVAILABLE: bool = false;
 
 const MESSAGE: &str = "this build of shacl-rs has no SPARQL support";
+
+/// The functions a shapes graph declares for use in queries.
+pub(crate) type Declared = HashMap<String, Vec<bool>>;
+
+/// A function declared in the shapes graph as the evaluator would call it.
+pub(crate) type CustomFunction = Box<dyn Fn(&[Option<Term>]) -> Option<Term> + Send + Sync>;
+
+pub(crate) fn is_built_in(_iri: &str) -> bool {
+    false
+}
+
+/// Runs queries. In this build, every query fails.
+pub(crate) struct Engine(());
+
+impl Engine {
+    pub fn new(_functions: Vec<(NamedNode, CustomFunction)>) -> Self {
+        Self(())
+    }
+
+    pub fn call(
+        &self,
+        _data: &Graph,
+        _function: &SparqlFunction,
+        _arguments: &[Option<&Term>],
+    ) -> Result<Option<Term>, String> {
+        Err(MESSAGE.to_owned())
+    }
+
+    pub fn aggregate(
+        &self,
+        _data: &Graph,
+        _aggregate: Aggregate,
+        _values: &[Term],
+    ) -> Result<Option<Term>, String> {
+        Err(MESSAGE.to_owned())
+    }
+
+    pub fn order(&self, _data: &Graph, _keys: &[Option<Term>]) -> Result<Vec<usize>, String> {
+        Err(MESSAGE.to_owned())
+    }
+}
+
+/// The aggregates that node expressions take from SPARQL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Aggregate {
+    Min,
+    Max,
+    Sum,
+}
+
+/// A SPARQL function for node expressions. Never constructed in this build.
+#[derive(Clone, Debug)]
+pub(crate) struct SparqlFunction {
+    pub name: String,
+    pub handles_unbound: bool,
+}
+
+impl SparqlFunction {
+    pub fn new(_name: &str, _arity: usize) -> Result<Self, String> {
+        Err(MESSAGE.to_owned())
+    }
+}
 
 /// The two query forms SHACL uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +124,7 @@ impl Query {
         _prefixes: &[(String, String)],
         _form: Form,
         _prebound: &[&str],
+        _declared: &Declared,
     ) -> Result<Self, QueryError> {
         Err(QueryError {
             message: MESSAGE.to_owned(),
@@ -81,13 +146,19 @@ impl Query {
 
     pub fn select(
         &self,
+        _engine: &Engine,
         _data: &Graph,
         _bindings: &[(&str, &Term)],
     ) -> Result<Vec<Solution>, String> {
         Err(MESSAGE.to_owned())
     }
 
-    pub fn ask(&self, _data: &Graph, _bindings: &[(&str, &Term)]) -> Result<bool, String> {
+    pub fn ask(
+        &self,
+        _engine: &Engine,
+        _data: &Graph,
+        _bindings: &[(&str, &Term)],
+    ) -> Result<bool, String> {
         Err(MESSAGE.to_owned())
     }
 }

@@ -38,6 +38,8 @@ impl Run<'_> {
             self.execute_shape_based(cx, sink)
         } else if cx.constraint.kind.runs_query() {
             self.execute_query(cx, sink)
+        } else if cx.constraint.kind.evaluates_expression() {
+            self.execute_expression(cx, sink)
         } else {
             self.execute_local(cx, sink);
             Ok(())
@@ -485,8 +487,8 @@ impl Run<'_> {
                 let supers = self.superclasses(v);
                 classes.iter().any(|c| supers.contains(c))
             }),
-            // Everything else is handled by `execute_shape_based` or
-            // `execute_query`.
+            // Everything else is handled by `execute_shape_based`,
+            // `execute_query` or `execute_expression`.
             _ => {}
         }
     }

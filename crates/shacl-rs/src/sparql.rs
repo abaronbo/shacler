@@ -12,10 +12,12 @@
 //! join with the table on the left, so the evaluator looks the pattern up
 //! with the pre-bound values in place instead of scanning for all matches.
 
+use std::collections::HashMap;
+
 use spareval::{QueryEvaluator, QueryResults};
 use spargebra::SparqlParser;
 use spargebra::algebra::{
-    AggregateExpression, Expression, Function, GraphPattern, OrderExpression,
+    AggregateExpression, AggregateFunction, Expression, Function, GraphPattern, OrderExpression,
     PropertyPathExpression,
 };
 use spargebra::term::{
@@ -24,7 +26,7 @@ use spargebra::term::{
 
 use crate::path::Path;
 use crate::rdf::query::skolem_iri;
-use crate::rdf::{Graph, NamedOrBlankNode, Term};
+use crate::rdf::{Graph, Literal, NamedNode, NamedOrBlankNode, Term, named};
 use crate::vocab::xsd;
 
 /// True: this build can run SPARQL queries.
@@ -33,8 +35,27 @@ pub(crate) const AVAILABLE: bool = true;
 /// Name of the variable that stands for the path of a property shape.
 const PATH: &str = "PATH";
 
+/// Stands for "no value" in the argument list of a function declared in the
+/// shapes graph: an argument of an optional parameter that is an error is
+/// replaced by this IRI, because the evaluator does not call a function with
+/// an argument in error.
+const UNBOUND: &str = "urn:x-shacl-rs:unbound";
+
+/// The functions a shapes graph declares for use in queries: for each IRI,
+/// whether the parameter at each index is optional.
+pub(crate) type Declared = HashMap<String, Vec<bool>>;
+
+/// A function declared in the shapes graph as the evaluator calls it. An
+/// argument without a value is `None`; `None` as the result is an error.
+pub(crate) type CustomFunction = Box<dyn Fn(&[Option<Term>]) -> Option<Term> + Send + Sync>;
+
+/// True if a function with this IRI is built into the evaluator, so a
+/// declaration in a shapes graph must not replace it.
+pub(crate) fn is_built_in(iri: &str) -> bool {
+    CASTS.contains(&iri)
+}
+
 /// The functions with an IRI as name that the evaluator knows: the casts.
-/// Functions declared in a shapes graph are not implemented.
 const CASTS: [&str; 12] = [
     xsd::STRING,
     xsd::BOOLEAN,
@@ -90,6 +111,9 @@ pub(crate) struct Query {
     query: spargebra::Query,
     /// The variables of the SELECT clause, in order.
     projected: Vec<String>,
+    /// The variables the query assigns with `AS` or `VALUES`, which must not
+    /// be pre-bound when it runs.
+    assigned: Vec<String>,
 }
 
 /// One row of a SELECT result.
@@ -114,12 +138,15 @@ impl Query {
     ///
     /// `prefixes` are (prefix, namespace) pairs; the query can still declare
     /// or redeclare prefixes itself. `prebound` names the variables that may
-    /// be pre-bound when the query runs.
+    /// be pre-bound when the query runs; variables that only turn out to be
+    /// pre-bound at that time are checked then. `declared` lists the
+    /// functions the shapes graph declares.
     pub fn parse(
         text: &str,
         prefixes: &[(String, String)],
         form: Form,
         prebound: &[&str],
+        declared: &Declared,
     ) -> Result<Self, QueryError> {
         let mut parser = SparqlParser::new();
         for (prefix, namespace) in prefixes {
@@ -129,7 +156,7 @@ impl Query {
                 ))
             })?;
         }
-        let query = parser
+        let mut query = parser
             .parse_query(text)
             .map_err(|e| QueryError::invalid(syntax_error(&e.to_string())))?;
         let (pattern, dataset) = match (&query, form) {
@@ -155,9 +182,27 @@ impl Query {
                 "FROM and FROM NAMED are not supported: queries run against the data graph",
             ));
         }
-        check_pattern(pattern, prebound)?;
+        check_pattern(pattern, prebound, declared)?;
         let projected = projection(pattern);
-        Ok(Self { query, projected })
+        let mut assigned = Vec::new();
+        assigned_variables(pattern, &mut assigned);
+        // An argument of an optional parameter may be an error: the function
+        // is then called without a value for it.
+        if !declared.is_empty() {
+            let pattern = pattern_of(&mut query);
+            *pattern = map_pattern(
+                std::mem::take(pattern),
+                &Rewrite {
+                    leaf: &|leaf| leaf,
+                    call: &|name, arguments| optional_arguments(declared, name, arguments),
+                },
+            );
+        }
+        Ok(Self {
+            query,
+            projected,
+            assigned,
+        })
     }
 
     /// The variables of the SELECT clause.
@@ -176,46 +221,60 @@ impl Query {
         let mut copy = self.clone();
         let expression = path_expression(path);
         let pattern = pattern_of(&mut copy.query);
-        *pattern = map_pattern(std::mem::take(pattern), &|leaf| {
-            substitute_path(leaf, &expression)
-        });
+        *pattern = map_pattern(
+            std::mem::take(pattern),
+            &Rewrite::leaves(&|leaf| substitute_path(leaf, &expression)),
+        );
         copy
     }
 
     /// Runs the query over `data` with the given variables pre-bound.
     fn run<'a>(
         &self,
+        engine: &Engine,
         data: &'a Graph,
         bindings: &[(&str, &Term)],
     ) -> Result<QueryResults<'a>, String> {
-        let mut query = self.query.clone();
-        if !bindings.is_empty() {
-            let variables: Vec<Variable> = bindings
-                .iter()
-                .map(|(name, _)| Variable::new_unchecked(*name))
-                .collect();
-            let row: Vec<Option<GroundTerm>> = bindings
-                .iter()
-                .map(|(_, term)| Some(ground(term)))
-                .collect();
-            let pattern = pattern_of(&mut query);
-            *pattern = map_pattern(std::mem::take(pattern), &|leaf| {
-                insert_values(leaf, &variables, &row)
-            });
+        if let Some((name, _)) = bindings
+            .iter()
+            .find(|(name, _)| self.assigned.iter().any(|a| a == name))
+        {
+            return Err(format!(
+                "the variable ${name} is pre-bound, so the query must not assign it with AS or VALUES"
+            ));
         }
-        QueryEvaluator::new()
-            .prepare(&query)
-            .execute(data.query_dataset())
-            .map_err(|e| e.to_string())
+        let mut query = self.query.clone();
+        let variables: Vec<Variable> = bindings
+            .iter()
+            .map(|(name, _)| Variable::new_unchecked(*name))
+            .collect();
+        let row: Vec<Option<GroundTerm>> = bindings
+            .iter()
+            .map(|(_, term)| Some(ground(term)))
+            .collect();
+        let pattern = pattern_of(&mut query);
+        *pattern = map_pattern(
+            std::mem::take(pattern),
+            &Rewrite::leaves(&|leaf| {
+                let leaf = zero_length(leaf, &variables);
+                if variables.is_empty() {
+                    leaf
+                } else {
+                    insert_values(leaf, &variables, &row)
+                }
+            }),
+        );
+        engine.execute(data, &query)
     }
 
     /// The solutions of a SELECT query.
     pub fn select(
         &self,
+        engine: &Engine,
         data: &Graph,
         bindings: &[(&str, &Term)],
     ) -> Result<Vec<Solution>, String> {
-        let QueryResults::Solutions(solutions) = self.run(data, bindings)? else {
+        let QueryResults::Solutions(solutions) = self.run(engine, data, bindings)? else {
             return Err("the query is not a SELECT query".to_owned());
         };
         let mut rows = Vec::new();
@@ -232,8 +291,13 @@ impl Query {
     }
 
     /// The answer of an ASK query.
-    pub fn ask(&self, data: &Graph, bindings: &[(&str, &Term)]) -> Result<bool, String> {
-        match self.run(data, bindings)? {
+    pub fn ask(
+        &self,
+        engine: &Engine,
+        data: &Graph,
+        bindings: &[(&str, &Term)],
+    ) -> Result<bool, String> {
+        match self.run(engine, data, bindings)? {
             QueryResults::Boolean(answer) => Ok(answer),
             _ => Err("the query is not an ASK query".to_owned()),
         }
@@ -309,6 +373,100 @@ fn insert_values(
         }),
         right: Box::new(leaf),
     }
+}
+
+/// In how many ways a path matches without taking a step.
+fn zero_length_matches(path: &PropertyPathExpression) -> usize {
+    use PropertyPathExpression as E;
+    match path {
+        E::ZeroOrMore(_) | E::ZeroOrOne(_) => 1,
+        E::Reverse(inner) => zero_length_matches(inner),
+        E::Alternative(a, b) => zero_length_matches(a).saturating_add(zero_length_matches(b)),
+        E::Sequence(a, b) => zero_length_matches(a).saturating_mul(zero_length_matches(b)),
+        E::NamedNode(_) | E::OneOrMore(_) | E::NegatedPropertySet(_) => 0,
+    }
+}
+
+/// Makes a path that can match without taking a step do so at a term that
+/// is not a node of the graph.
+///
+/// SPARQL defines `<a> ex:p* ?x` to have the solution `?x = <a>` whether or
+/// not `<a>` occurs in the data, but the evaluator only matches a
+/// zero-length path at subjects and objects of the graph. A query such as
+/// `?p rdfs:subPropertyOf* rdfs:label`, on data that uses `rdfs:label` only
+/// as a predicate, depends on the difference. So where an end of such a path
+/// is a constant or one of the pre-bound variables, the missing solution is
+/// added for the case that the term is not a node of the graph, in which
+/// the path itself has no solutions.
+fn zero_length(leaf: GraphPattern, prebound: &[Variable]) -> GraphPattern {
+    use Expression as E;
+    let GraphPattern::Path {
+        subject,
+        path,
+        object,
+    } = &leaf
+    else {
+        return leaf;
+    };
+    // An alternative can match in several ways, and SPARQL counts them.
+    const MAX_COPIES: usize = 16;
+    let copies = zero_length_matches(path).min(MAX_COPIES);
+    if copies == 0 {
+        return leaf;
+    }
+    let fixed = |end: &TermPattern| match end {
+        TermPattern::NamedNode(iri) => Some(E::NamedNode(iri.clone())),
+        TermPattern::Literal(literal) => Some(E::Literal(literal.clone())),
+        TermPattern::Variable(variable) if prebound.contains(variable) => {
+            Some(E::Variable(variable.clone()))
+        }
+        _ => None,
+    };
+    let bind = |variable: &Variable, term: Expression| GraphPattern::Extend {
+        inner: Box::default(),
+        variable: variable.clone(),
+        expression: term,
+    };
+    // The solution without a step, and the end that has to be absent.
+    let (solution, anchor) = match (fixed(subject), fixed(object), subject, object) {
+        (Some(start), Some(end), _, _) => (
+            GraphPattern::Filter {
+                expr: E::SameTerm(Box::new(start), Box::new(end)),
+                inner: Box::default(),
+            },
+            subject,
+        ),
+        (Some(start), None, _, TermPattern::Variable(variable)) => (bind(variable, start), subject),
+        (None, Some(end), TermPattern::Variable(variable), _) => (bind(variable, end), object),
+        _ => return leaf,
+    };
+    let predicate = NamedNodePattern::Variable(Variable::new_unchecked("shacl_rs_predicate"));
+    let other = TermPattern::Variable(Variable::new_unchecked("shacl_rs_node"));
+    let not_exists = |subject: &TermPattern, object: &TermPattern| {
+        E::Not(Box::new(E::Exists(Box::new(GraphPattern::Bgp {
+            patterns: vec![TriplePattern {
+                subject: subject.clone(),
+                predicate: predicate.clone(),
+                object: object.clone(),
+            }],
+        }))))
+    };
+    let mut absent = not_exists(&other, anchor);
+    if !matches!(anchor, TermPattern::Literal(_)) {
+        absent = E::And(Box::new(absent), Box::new(not_exists(anchor, &other)));
+    }
+    let solution = GraphPattern::Filter {
+        expr: absent,
+        inner: Box::new(solution),
+    };
+    let mut pattern = leaf;
+    for _ in 0..copies {
+        pattern = GraphPattern::Union {
+            left: Box::new(pattern),
+            right: Box::new(solution.clone()),
+        };
+    }
+    pattern
 }
 
 /// A SHACL path as a SPARQL property path.
@@ -393,12 +551,54 @@ fn projection(pattern: &GraphPattern) -> Vec<String> {
     }
 }
 
-/// Rebuilds a pattern, passing every basic graph pattern, path pattern and
-/// `GRAPH` pattern through `leaf`, including the ones inside `EXISTS`.
-fn map_pattern(pattern: GraphPattern, leaf: &dyn Fn(GraphPattern) -> GraphPattern) -> GraphPattern {
+/// What [`map_pattern`] changes while it rebuilds a pattern.
+struct Rewrite<'a> {
+    /// Applied to every basic graph pattern, path pattern and `GRAPH`
+    /// pattern, including the ones inside `EXISTS`.
+    leaf: &'a dyn Fn(GraphPattern) -> GraphPattern,
+    /// Applied to the arguments of every call of a function named by an IRI.
+    call: &'a dyn Fn(&NamedNode, Vec<Expression>) -> Vec<Expression>,
+}
+
+impl<'a> Rewrite<'a> {
+    /// A rewrite of the leaf patterns only.
+    fn leaves(leaf: &'a dyn Fn(GraphPattern) -> GraphPattern) -> Self {
+        Self {
+            leaf,
+            call: &|_, arguments| arguments,
+        }
+    }
+}
+
+/// Wraps the arguments of optional parameters so that an error becomes the
+/// "no value" marker instead of an error of the whole call.
+fn optional_arguments(
+    declared: &Declared,
+    name: &NamedNode,
+    arguments: Vec<Expression>,
+) -> Vec<Expression> {
+    let Some(optional) = declared.get(name.as_str()) else {
+        return arguments;
+    };
+    arguments
+        .into_iter()
+        .enumerate()
+        .map(|(index, argument)| {
+            if optional.get(index).copied().unwrap_or(false) {
+                Expression::Coalesce(vec![argument, Expression::NamedNode(named(UNBOUND))])
+            } else {
+                argument
+            }
+        })
+        .collect()
+}
+
+/// Rebuilds a pattern, applying a rewrite to its parts.
+fn map_pattern(pattern: GraphPattern, rewrite: &Rewrite<'_>) -> GraphPattern {
     use GraphPattern as P;
-    let sub = |p: Box<P>| Box::new(map_pattern(*p, leaf));
-    let expr = |e: Expression| map_expression(e, leaf);
+    let leaf = rewrite.leaf;
+    let sub = |p: Box<P>| Box::new(map_pattern(*p, rewrite));
+    let expr = |e: Expression| map_expression(e, rewrite);
     match pattern {
         P::Bgp { .. } | P::Path { .. } => leaf(pattern),
         P::Graph { name, inner } => leaf(P::Graph {
@@ -507,17 +707,17 @@ fn map_pattern(pattern: GraphPattern, leaf: &dyn Fn(GraphPattern) -> GraphPatter
     }
 }
 
-fn map_expression(
-    expression: Expression,
-    leaf: &dyn Fn(GraphPattern) -> GraphPattern,
-) -> Expression {
+fn map_expression(expression: Expression, rewrite: &Rewrite<'_>) -> Expression {
     use Expression as E;
-    let sub = |e: Box<E>| Box::new(map_expression(*e, leaf));
-    let all =
-        |list: Vec<E>| -> Vec<E> { list.into_iter().map(|e| map_expression(e, leaf)).collect() };
+    let sub = |e: Box<E>| Box::new(map_expression(*e, rewrite));
+    let all = |list: Vec<E>| -> Vec<E> {
+        list.into_iter()
+            .map(|e| map_expression(e, rewrite))
+            .collect()
+    };
     match expression {
         E::NamedNode(_) | E::Literal(_) | E::Variable(_) | E::Bound(_) => expression,
-        E::Exists(pattern) => E::Exists(Box::new(map_pattern(*pattern, leaf))),
+        E::Exists(pattern) => E::Exists(Box::new(map_pattern(*pattern, rewrite))),
         E::Or(l, r) => E::Or(sub(l), sub(r)),
         E::And(l, r) => E::And(sub(l), sub(r)),
         E::Equal(l, r) => E::Equal(sub(l), sub(r)),
@@ -536,7 +736,14 @@ fn map_expression(
         E::Not(e) => E::Not(sub(e)),
         E::If(c, t, e) => E::If(sub(c), sub(t), sub(e)),
         E::Coalesce(list) => E::Coalesce(all(list)),
-        E::FunctionCall(function, arguments) => E::FunctionCall(function, all(arguments)),
+        E::FunctionCall(function, arguments) => {
+            let arguments = all(arguments);
+            let arguments = match &function {
+                Function::Custom(name) => (rewrite.call)(name, arguments),
+                _ => arguments,
+            };
+            E::FunctionCall(function, arguments)
+        }
     }
 }
 
@@ -568,7 +775,7 @@ fn check_term(term: &TermPattern) -> Checked {
     }
 }
 
-fn check_pattern(pattern: &GraphPattern, prebound: &[&str]) -> Checked {
+fn check_pattern(pattern: &GraphPattern, prebound: &[&str], declared: &Declared) -> Checked {
     use GraphPattern as P;
     let is_prebound = |variable: &Variable| prebound.contains(&variable.as_str());
     let assigned = |variable: &Variable| -> Checked {
@@ -616,27 +823,27 @@ fn check_pattern(pattern: &GraphPattern, prebound: &[&str]) -> Checked {
             if is_path_variable(name) {
                 return Err(misplaced_path());
             }
-            check_pattern(inner, prebound)
+            check_pattern(inner, prebound, declared)
         }
         P::Join { left, right } | P::Union { left, right } | P::Lateral { left, right } => {
-            check_pattern(left, prebound)?;
-            check_pattern(right, prebound)
+            check_pattern(left, prebound, declared)?;
+            check_pattern(right, prebound, declared)
         }
         P::LeftJoin {
             left,
             right,
             expression,
         } => {
-            check_pattern(left, prebound)?;
-            check_pattern(right, prebound)?;
+            check_pattern(left, prebound, declared)?;
+            check_pattern(right, prebound, declared)?;
             match expression {
-                Some(expression) => check_expression(expression, prebound),
+                Some(expression) => check_expression(expression, prebound, declared),
                 None => Ok(()),
             }
         }
         P::Filter { expr, inner } => {
-            check_expression(expr, prebound)?;
-            check_pattern(inner, prebound)
+            check_expression(expr, prebound, declared)?;
+            check_pattern(inner, prebound, declared)
         }
         P::Extend {
             inner,
@@ -644,20 +851,20 @@ fn check_pattern(pattern: &GraphPattern, prebound: &[&str]) -> Checked {
             expression,
         } => {
             assigned(variable)?;
-            check_expression(expression, prebound)?;
-            check_pattern(inner, prebound)
+            check_expression(expression, prebound, declared)?;
+            check_pattern(inner, prebound, declared)
         }
         P::OrderBy { inner, expression } => {
             for order in expression {
                 let (OrderExpression::Asc(e) | OrderExpression::Desc(e)) = order;
-                check_expression(e, prebound)?;
+                check_expression(e, prebound, declared)?;
             }
-            check_pattern(inner, prebound)
+            check_pattern(inner, prebound, declared)
         }
         P::Project { inner, .. }
         | P::Distinct { inner }
         | P::Reduced { inner }
-        | P::Slice { inner, .. } => check_pattern(inner, prebound),
+        | P::Slice { inner, .. } => check_pattern(inner, prebound, declared),
         P::Group {
             inner,
             variables,
@@ -669,21 +876,21 @@ fn check_pattern(pattern: &GraphPattern, prebound: &[&str]) -> Checked {
             for (variable, aggregate) in aggregates {
                 assigned(variable)?;
                 if let AggregateExpression::FunctionCall { expr, .. } = aggregate {
-                    check_expression(expr, prebound)?;
+                    check_expression(expr, prebound, declared)?;
                 }
             }
-            check_pattern(inner, prebound)
+            check_pattern(inner, prebound, declared)
         }
     }
 }
 
-fn check_expression(expression: &Expression, prebound: &[&str]) -> Checked {
+fn check_expression(expression: &Expression, prebound: &[&str], declared: &Declared) -> Checked {
     use Expression as E;
-    let check = |e: &E| check_expression(e, prebound);
+    let check = |e: &E| check_expression(e, prebound, declared);
     match expression {
         E::NamedNode(_) | E::Literal(_) => Ok(()),
         E::Variable(variable) | E::Bound(variable) => check_variable(variable),
-        E::Exists(pattern) => check_pattern(pattern, prebound),
+        E::Exists(pattern) => check_pattern(pattern, prebound, declared),
         E::Or(l, r)
         | E::And(l, r)
         | E::Equal(l, r)
@@ -709,13 +916,477 @@ fn check_expression(expression: &Expression, prebound: &[&str]) -> Checked {
             check(t)?;
             check(e)
         }
-        E::FunctionCall(Function::Custom(name), _) if !CASTS.contains(&name.as_str()) => {
+        E::FunctionCall(Function::Custom(name), _)
+            if !CASTS.contains(&name.as_str()) && !declared.contains_key(name.as_str()) =>
+        {
             Err(QueryError::unsupported(format!(
-                "the function <{}> is not available: SPARQL functions declared in a shapes graph are not implemented",
+                "the function <{}> is not available: it is neither built in nor declared in the shapes graph as a list parameter function with a sh:bodyExpression",
                 name.as_str()
             )))
         }
         E::Coalesce(list) | E::FunctionCall(_, list) => list.iter().try_for_each(check),
+    }
+}
+
+/// Collects the variables a pattern assigns with `AS` or `VALUES`.
+fn assigned_variables(pattern: &GraphPattern, found: &mut Vec<String>) {
+    use GraphPattern as P;
+    fn add(variable: &Variable, found: &mut Vec<String>) {
+        if !found.iter().any(|name| name == variable.as_str()) {
+            found.push(variable.as_str().to_owned());
+        }
+    }
+    match pattern {
+        P::Bgp { .. } | P::Path { .. } => {}
+        P::Values { variables, .. } => variables.iter().for_each(|v| add(v, found)),
+        P::Extend {
+            inner,
+            variable,
+            expression,
+        } => {
+            add(variable, found);
+            assigned_in_expression(expression, found);
+            assigned_variables(inner, found);
+        }
+        P::Group {
+            inner, aggregates, ..
+        } => {
+            for (variable, aggregate) in aggregates {
+                add(variable, found);
+                if let AggregateExpression::FunctionCall { expr, .. } = aggregate {
+                    assigned_in_expression(expr, found);
+                }
+            }
+            assigned_variables(inner, found);
+        }
+        P::Join { left, right }
+        | P::Union { left, right }
+        | P::Lateral { left, right }
+        | P::Minus { left, right } => {
+            assigned_variables(left, found);
+            assigned_variables(right, found);
+        }
+        P::LeftJoin {
+            left,
+            right,
+            expression,
+        } => {
+            assigned_variables(left, found);
+            assigned_variables(right, found);
+            if let Some(expression) = expression {
+                assigned_in_expression(expression, found);
+            }
+        }
+        P::Filter { expr, inner } => {
+            assigned_in_expression(expr, found);
+            assigned_variables(inner, found);
+        }
+        P::OrderBy { inner, expression } => {
+            for order in expression {
+                let (OrderExpression::Asc(e) | OrderExpression::Desc(e)) = order;
+                assigned_in_expression(e, found);
+            }
+            assigned_variables(inner, found);
+        }
+        P::Graph { inner, .. }
+        | P::Project { inner, .. }
+        | P::Distinct { inner }
+        | P::Reduced { inner }
+        | P::Slice { inner, .. }
+        | P::Service { inner, .. } => assigned_variables(inner, found),
+    }
+}
+
+/// The assignments inside the `EXISTS` patterns of an expression.
+fn assigned_in_expression(expression: &Expression, found: &mut Vec<String>) {
+    use Expression as E;
+    match expression {
+        E::NamedNode(_) | E::Literal(_) | E::Variable(_) | E::Bound(_) => {}
+        E::Exists(pattern) => assigned_variables(pattern, found),
+        E::Or(l, r)
+        | E::And(l, r)
+        | E::Equal(l, r)
+        | E::SameTerm(l, r)
+        | E::Greater(l, r)
+        | E::GreaterOrEqual(l, r)
+        | E::Less(l, r)
+        | E::LessOrEqual(l, r)
+        | E::Add(l, r)
+        | E::Subtract(l, r)
+        | E::Multiply(l, r)
+        | E::Divide(l, r) => {
+            assigned_in_expression(l, found);
+            assigned_in_expression(r, found);
+        }
+        E::In(l, list) => {
+            assigned_in_expression(l, found);
+            for e in list {
+                assigned_in_expression(e, found);
+            }
+        }
+        E::UnaryPlus(e) | E::UnaryMinus(e) | E::Not(e) => assigned_in_expression(e, found),
+        E::If(c, t, e) => {
+            assigned_in_expression(c, found);
+            assigned_in_expression(t, found);
+            assigned_in_expression(e, found);
+        }
+        E::Coalesce(list) | E::FunctionCall(_, list) => {
+            for e in list {
+                assigned_in_expression(e, found);
+            }
+        }
+    }
+}
+
+// The evaluator, and the queries the engine builds itself.
+
+/// Runs queries, with the functions a shapes graph declares.
+pub(crate) struct Engine {
+    evaluator: QueryEvaluator,
+}
+
+impl Engine {
+    /// An engine that knows the given functions besides the built-in ones.
+    pub fn new(functions: Vec<(NamedNode, CustomFunction)>) -> Self {
+        let mut evaluator = QueryEvaluator::new();
+        for (name, function) in functions {
+            evaluator = evaluator.with_custom_function(name, move |arguments: &[Term]| {
+                let mut values = Vec::with_capacity(arguments.len());
+                for argument in arguments {
+                    values.push(match argument {
+                        // A blank node cannot be passed to a declared function.
+                        Term::BlankNode(_) => return None,
+                        Term::NamedNode(iri) if iri.as_str() == UNBOUND => None,
+                        other => Some(other.clone()),
+                    });
+                }
+                function(&values)
+            });
+        }
+        Self { evaluator }
+    }
+
+    fn execute<'a>(
+        &self,
+        data: &'a Graph,
+        query: &spargebra::Query,
+    ) -> Result<QueryResults<'a>, String> {
+        self.evaluator
+            .prepare(query)
+            .execute(data.query_dataset())
+            .map_err(|e| e.to_string())
+    }
+
+    /// The bindings of `variable` in the solutions of a query that projects
+    /// `variable` from `pattern`; `None` where a solution leaves it unbound.
+    fn column(
+        &self,
+        data: &Graph,
+        pattern: GraphPattern,
+        variable: &Variable,
+    ) -> Result<Vec<Option<Term>>, String> {
+        let query = spargebra::Query::Select {
+            dataset: None,
+            pattern: GraphPattern::Project {
+                inner: Box::new(pattern),
+                variables: vec![variable.clone()],
+            },
+            base_iri: None,
+        };
+        let QueryResults::Solutions(solutions) = self.execute(data, &query)? else {
+            return Err("the query is not a SELECT query".to_owned());
+        };
+        let mut column = Vec::new();
+        for solution in solutions {
+            let solution = solution.map_err(|e| e.to_string())?;
+            column.push(solution.get(variable.as_str()).cloned());
+        }
+        Ok(column)
+    }
+
+    /// Applies a SPARQL function. An argument without a value is unbound.
+    /// `Ok(None)` means the function produced an error.
+    pub fn call(
+        &self,
+        data: &Graph,
+        function: &SparqlFunction,
+        arguments: &[Option<&Term>],
+    ) -> Result<Option<Term>, String> {
+        let result = Variable::new_unchecked("result");
+        let row: Vec<Option<GroundTerm>> = arguments
+            .iter()
+            .map(|argument| argument.map(ground))
+            .collect();
+        let pattern = GraphPattern::Extend {
+            inner: Box::new(table(function.variables.clone(), vec![row])),
+            variable: result.clone(),
+            expression: function.expression.clone(),
+        };
+        Ok(self
+            .column(data, pattern, &result)?
+            .into_iter()
+            .next()
+            .flatten())
+    }
+
+    /// The SPARQL aggregate of a list of nodes. `Ok(None)` means the
+    /// aggregate produced an error.
+    pub fn aggregate(
+        &self,
+        data: &Graph,
+        aggregate: Aggregate,
+        values: &[Term],
+    ) -> Result<Option<Term>, String> {
+        let value = Variable::new_unchecked("value");
+        let result = Variable::new_unchecked("result");
+        let rows = values.iter().map(|v| vec![Some(ground(v))]).collect();
+        let pattern = GraphPattern::Group {
+            inner: Box::new(table(vec![value.clone()], rows)),
+            variables: Vec::new(),
+            aggregates: vec![(
+                result.clone(),
+                AggregateExpression::FunctionCall {
+                    name: match aggregate {
+                        Aggregate::Min => AggregateFunction::Min,
+                        Aggregate::Max => AggregateFunction::Max,
+                        Aggregate::Sum => AggregateFunction::Sum,
+                    },
+                    expr: Expression::Variable(value),
+                    distinct: false,
+                },
+            )],
+        };
+        Ok(self
+            .column(data, pattern, &result)?
+            .into_iter()
+            .next()
+            .flatten())
+    }
+
+    /// The positions of `keys` in the order of SPARQL's `ORDER BY`, where a
+    /// missing key comes first. Equal keys keep their relative order.
+    pub fn order(&self, data: &Graph, keys: &[Option<Term>]) -> Result<Vec<usize>, String> {
+        let key = Variable::new_unchecked("key");
+        let position = Variable::new_unchecked("position");
+        let rows = keys
+            .iter()
+            .enumerate()
+            .map(|(index, k)| {
+                vec![
+                    k.as_ref().map(ground),
+                    Some(GroundTerm::Literal(Literal::new_typed_literal(
+                        index.to_string(),
+                        named(xsd::INTEGER),
+                    ))),
+                ]
+            })
+            .collect();
+        let pattern = GraphPattern::OrderBy {
+            inner: Box::new(table(vec![key.clone(), position.clone()], rows)),
+            expression: vec![
+                OrderExpression::Asc(Expression::Variable(key)),
+                OrderExpression::Asc(Expression::Variable(position.clone())),
+            ],
+        };
+        let order: Option<Vec<usize>> = self
+            .column(data, pattern, &position)?
+            .into_iter()
+            .map(|term| match term {
+                Some(Term::Literal(literal)) => literal.value().parse().ok(),
+                _ => None,
+            })
+            .collect();
+        match order {
+            Some(order) if order.len() == keys.len() => Ok(order),
+            _ => Err("ordering did not return every position".to_owned()),
+        }
+    }
+}
+
+/// A table of constants as a pattern. Without variables it is the pattern
+/// with one empty solution.
+fn table(variables: Vec<Variable>, rows: Vec<Vec<Option<GroundTerm>>>) -> GraphPattern {
+    if variables.is_empty() {
+        return GraphPattern::default();
+    }
+    GraphPattern::Values {
+        variables,
+        bindings: rows,
+    }
+}
+
+/// The aggregates that node expressions take from SPARQL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Aggregate {
+    Min,
+    Max,
+    Sum,
+}
+
+/// One of the SPARQL functions and operators that node expressions can
+/// call, such as `sparql:concat`, for a given number of arguments.
+#[derive(Clone, Debug)]
+pub(crate) struct SparqlFunction {
+    /// The local name in the `sparql:` namespace.
+    pub name: String,
+    /// The function applied to the variables that stand for its arguments.
+    expression: Expression,
+    variables: Vec<Variable>,
+    /// True for the functions that are applied even when an argument has no
+    /// value or is in error: `bound`, `coalesce`, `if` and the two logical
+    /// connectives.
+    pub handles_unbound: bool,
+}
+
+impl SparqlFunction {
+    /// The function with the local name `name` in the `sparql:` namespace,
+    /// called with `arity` arguments.
+    pub fn new(name: &str, arity: usize) -> Result<Self, String> {
+        use Expression as E;
+        use Function as F;
+        let variables: Vec<Variable> = (0..arity)
+            .map(|index| Variable::new_unchecked(format!("a{index}")))
+            .collect();
+        let argument = |index: usize| E::Variable(variables[index].clone());
+        let arguments = || -> Vec<E> { variables.iter().cloned().map(E::Variable).collect() };
+        let boxed = |index: usize| Box::new(argument(index));
+        // The numbers of arguments the function accepts.
+        let expects = |range: std::ops::RangeInclusive<usize>| -> Result<(), String> {
+            if range.contains(&arity) {
+                return Ok(());
+            }
+            let expected = if range.start() == range.end() {
+                range.start().to_string()
+            } else if *range.end() == usize::MAX {
+                format!("at least {}", range.start())
+            } else {
+                format!("{} to {}", range.start(), range.end())
+            };
+            Err(format!(
+                "sparql:{name} takes {expected} arguments, not {arity}"
+            ))
+        };
+        type Binary = fn(Box<E>, Box<E>) -> E;
+        let binary: Option<Binary> = match name {
+            "plus" => Some(E::Add),
+            "subtract" => Some(E::Subtract),
+            "multiply" => Some(E::Multiply),
+            "divide" => Some(E::Divide),
+            // sameValue is what `=` does for terms of the same kind.
+            "equals" | "sameValue" => Some(E::Equal),
+            "greater-than" => Some(E::Greater),
+            "less-than" => Some(E::Less),
+            "greater-than-or-equal" => Some(E::GreaterOrEqual),
+            "less-than-or-equal" => Some(E::LessOrEqual),
+            "logical-or" => Some(E::Or),
+            "logical-and" => Some(E::And),
+            "sameTerm" => Some(E::SameTerm),
+            _ => None,
+        };
+        let handles_unbound = matches!(
+            name,
+            "bound" | "coalesce" | "if" | "logical-and" | "logical-or"
+        );
+        let expression = if let Some(binary) = binary {
+            expects(2..=2)?;
+            binary(boxed(0), boxed(1))
+        } else {
+            match name {
+                "not-equals" => {
+                    expects(2..=2)?;
+                    E::Not(Box::new(E::Equal(boxed(0), boxed(1))))
+                }
+                "unary-minus" => {
+                    expects(1..=1)?;
+                    E::UnaryMinus(boxed(0))
+                }
+                "unary-plus" => {
+                    expects(1..=1)?;
+                    E::UnaryPlus(boxed(0))
+                }
+                "logical-not" => {
+                    expects(1..=1)?;
+                    E::Not(boxed(0))
+                }
+                "bound" => {
+                    expects(1..=1)?;
+                    E::Bound(variables[0].clone())
+                }
+                "if" => {
+                    expects(3..=3)?;
+                    E::If(boxed(0), boxed(1), boxed(2))
+                }
+                "coalesce" => E::Coalesce(arguments()),
+                _ => {
+                    let (function, range) = match name {
+                        "isIRI" | "isURI" => (F::IsIri, 1..=1),
+                        "isBlank" => (F::IsBlank, 1..=1),
+                        "isLiteral" => (F::IsLiteral, 1..=1),
+                        "isNumeric" => (F::IsNumeric, 1..=1),
+                        "isTriple" => (F::IsTriple, 1..=1),
+                        "str" => (F::Str, 1..=1),
+                        "lang" => (F::Lang, 1..=1),
+                        "langdir" => (F::LangDir, 1..=1),
+                        "hasLang" => (F::HasLang, 1..=1),
+                        "hasLangdir" => (F::HasLangDir, 1..=1),
+                        "datatype" => (F::Datatype, 1..=1),
+                        "iri" | "uri" => (F::Iri, 1..=1),
+                        "bnode" => (F::BNode, 0..=1),
+                        "strdt" => (F::StrDt, 2..=2),
+                        "strlang" => (F::StrLang, 2..=2),
+                        "strlangdir" => (F::StrLangDir, 3..=3),
+                        "uuid" => (F::Uuid, 0..=0),
+                        "struuid" => (F::StrUuid, 0..=0),
+                        "strlen" => (F::StrLen, 1..=1),
+                        "substr" => (F::SubStr, 2..=3),
+                        "ucase" => (F::UCase, 1..=1),
+                        "lcase" => (F::LCase, 1..=1),
+                        "strstarts" => (F::StrStarts, 2..=2),
+                        "strends" => (F::StrEnds, 2..=2),
+                        "contains" => (F::Contains, 2..=2),
+                        "strbefore" => (F::StrBefore, 2..=2),
+                        "strafter" => (F::StrAfter, 2..=2),
+                        "concat" => (F::Concat, 0..=usize::MAX),
+                        "langMatches" => (F::LangMatches, 2..=2),
+                        "regex" => (F::Regex, 2..=3),
+                        "replace" => (F::Replace, 3..=4),
+                        "encode-for-uri" => (F::EncodeForUri, 1..=1),
+                        "abs" => (F::Abs, 1..=1),
+                        "round" => (F::Round, 1..=1),
+                        "ceil" => (F::Ceil, 1..=1),
+                        "floor" => (F::Floor, 1..=1),
+                        "rand" => (F::Rand, 0..=0),
+                        "now" => (F::Now, 0..=0),
+                        "year" => (F::Year, 1..=1),
+                        "month" => (F::Month, 1..=1),
+                        "day" => (F::Day, 1..=1),
+                        "hours" => (F::Hours, 1..=1),
+                        "minutes" => (F::Minutes, 1..=1),
+                        "seconds" => (F::Seconds, 1..=1),
+                        "timezone" => (F::Timezone, 1..=1),
+                        "tz" => (F::Tz, 1..=1),
+                        "triple" => (F::Triple, 3..=3),
+                        "subject" => (F::Subject, 1..=1),
+                        "predicate" => (F::Predicate, 1..=1),
+                        "object" => (F::Object, 1..=1),
+                        "md5" => (F::Md5, 1..=1),
+                        "sha1" => (F::Sha1, 1..=1),
+                        "sha256" => (F::Sha256, 1..=1),
+                        "sha384" => (F::Sha384, 1..=1),
+                        "sha512" => (F::Sha512, 1..=1),
+                        _ => return Err(format!("sparql:{name} is not a SPARQL function")),
+                    };
+                    expects(range)?;
+                    E::FunctionCall(function, arguments())
+                }
+            }
+        };
+        Ok(Self {
+            name: name.to_owned(),
+            expression,
+            variables,
+            handles_unbound,
+        })
     }
 }
 
@@ -746,11 +1417,13 @@ mod tests {
 
     fn select(text: &str) -> Query {
         let prefixes = [("ex".to_owned(), EX.to_owned())];
-        Query::parse(text, &prefixes, Form::Select, &["this"]).unwrap()
+        Query::parse(text, &prefixes, Form::Select, &["this"], &Declared::new()).unwrap()
     }
 
     fn rows(query: &Query, data: &Graph, this: &Term) -> Vec<Solution> {
-        query.select(data, &[("this", this)]).unwrap()
+        query
+            .select(&Engine::new(Vec::new()), data, &[("this", this)])
+            .unwrap()
     }
 
     /// The two blank nodes of the data: the one with `ex:p` and the one without.
@@ -891,8 +1564,14 @@ mod tests {
                 "FROM",
             ),
         ] {
-            let error =
-                Query::parse(text, &prefixes, Form::Select, &["this", "value"]).unwrap_err();
+            let error = Query::parse(
+                text,
+                &prefixes,
+                Form::Select,
+                &["this", "value"],
+                &Declared::new(),
+            )
+            .unwrap_err();
             assert!(error.message.contains(needle), "{text}: {}", error.message);
             assert_eq!(error.unsupported, needle == "FROM", "{text}");
         }
@@ -902,6 +1581,7 @@ mod tests {
             &prefixes,
             Form::Select,
             &["this"],
+            &Declared::new(),
         )
         .unwrap_err();
         assert!(error.unsupported && error.message.contains("http://ex/f"));

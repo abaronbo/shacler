@@ -22,7 +22,14 @@ pub mod mf {
 
 /// The SHACL test vocabulary.
 pub mod sht {
+    pub const NS: &str = "http://www.w3.org/ns/shacl-test#";
     pub const VALIDATE: &str = "http://www.w3.org/ns/shacl-test#Validate";
+    pub const EVAL_NODE_EXPR: &str = "http://www.w3.org/ns/shacl-test#EvalNodeExpr";
+    pub const NODE_EXPR: &str = "http://www.w3.org/ns/shacl-test#nodeExpr";
+    pub const FOCUS_NODE: &str = "http://www.w3.org/ns/shacl-test#focusNode";
+    pub const IGNORE_ORDER: &str = "http://www.w3.org/ns/shacl-test#ignoreOrder";
+    /// Prefix of the properties that give a scope variable its value.
+    pub const SCOPE: &str = "http://www.w3.org/ns/shacl-test#scope-";
     pub const FAILURE: &str = "http://www.w3.org/ns/shacl-test#Failure";
     pub const DATA_GRAPH: &str = "http://www.w3.org/ns/shacl-test#dataGraph";
     pub const SHAPES_GRAPH: &str = "http://www.w3.org/ns/shacl-test#shapesGraph";

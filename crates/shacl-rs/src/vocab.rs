@@ -55,6 +55,27 @@ pub mod xsd {
     );
 }
 
+/// The SHACL node expression vocabulary.
+pub mod shnex {
+    vocab!("http://www.w3.org/ns/shacl-node-expr#";
+        VAR = "var", ARG = "arg", NODES = "nodes",
+        PATH_VALUES = "pathValues", FOCUS_NODE = "focusNode",
+        EXISTS = "exists", IF = "if", THEN = "then", ELSE = "else",
+        DISTINCT = "distinct", INTERSECTION = "intersection", CONCAT = "concat",
+        REMOVE = "remove", FILTER_SHAPE = "filterShape", LIMIT = "limit", OFFSET = "offset",
+        ORDER_BY = "orderBy", DESC = "desc",
+        FLAT_MAP = "flatMap", FIND_FIRST = "findFirst", MATCH_ALL = "matchAll",
+        COUNT = "count", MIN = "min", MAX = "max", SUM = "sum",
+        INSTANCES_OF = "instancesOf", NODES_MATCHING = "nodesMatching",
+        CONFORMS_TO_SHAPE = "conformsToShape",
+    );
+}
+
+/// The namespace of the SPARQL functions that can be used as node expressions.
+pub mod sparql {
+    vocab!("http://www.w3.org/ns/sparql#";);
+}
+
 /// The SHACL vocabulary.
 pub mod sh {
     vocab!("http://www.w3.org/ns/shacl#";
@@ -99,8 +120,14 @@ pub mod sh {
         OPTIONAL = "optional", VALIDATOR = "validator", NODE_VALIDATOR = "nodeValidator",
         PROPERTY_VALIDATOR = "propertyValidator",
         SPARQL_CC = "SPARQLConstraintComponent",
-        // Features that are not implemented, detected so they are not silently ignored
+        // Node expressions
         EXPRESSION = "expression", NODE_BY_EXPRESSION = "nodeByExpression",
+        EXPRESSION_CC = "ExpressionConstraintComponent",
+        NODE_BY_EXPRESSION_CC = "NodeByExpressionConstraintComponent",
+        BODY_EXPRESSION = "bodyExpression", KEY_PARAMETER = "keyParameter",
+        LIST_PARAMETER_EXPRESSION_FUNCTION = "ListParameterExpressionFunction",
+        NAMED_PARAMETER_EXPRESSION_FUNCTION = "NamedParameterExpressionFunction",
+        // Features that are not implemented, detected so they are not silently ignored
         RULE = "rule", TARGET = "target",
         // Node kinds
         IRI = "IRI", BLANK_NODE = "BlankNode", LITERAL = "Literal", TRIPLE_TERM = "TripleTerm",

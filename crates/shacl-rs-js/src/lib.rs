@@ -65,7 +65,7 @@ export interface ValidationResult {
   severity: string;
   /** Constraint component IRI. */
   sourceConstraintComponent: string;
-  /** The `sh:sparql` constraint that produced the result, or null. */
+  /** The `sh:sparql` constraint or `sh:expression` that produced the result, the shape that `sh:nodeByExpression` computed, or null. */
   sourceConstraint: Term | null;
   sourceShape: Term;
   messages: { value: string; language?: string }[];

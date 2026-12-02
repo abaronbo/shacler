@@ -1,0 +1,87 @@
+@prefix ex:     <http://example.com/> .
+@prefix sh:     <http://www.w3.org/ns/shacl#> .
+@prefix shnex:  <http://www.w3.org/ns/shacl-node-expr#> .
+@prefix sparql: <http://www.w3.org/ns/sparql#> .
+@prefix rdfs:   <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:    <http://www.w3.org/2001/XMLSchema#> .
+
+# Node expressions: values that are computed while validating.
+#
+#   shacl-rs validate --data examples/library.ttl
+
+# --- Computed targets -------------------------------------------------------
+
+# The target nodes are the members that have something on loan: the members,
+# filtered by a shape.
+ex:BorrowerShape a sh:NodeShape ;
+    sh:targetNode [
+        shnex:nodes [ shnex:instancesOf ex:Member ] ;
+        shnex:filterShape [ sh:property [ sh:path ex:borrowed ; sh:minCount 1 ] ] ;
+    ] ;
+    sh:property ex:BorrowerShape-loans , ex:BorrowerShape-borrowed .
+
+# --- A derived property -----------------------------------------------------
+
+# ex:loans is not in the data. Its value is computed for each focus node, and
+# then constrained like any other value.
+ex:BorrowerShape-loans a sh:PropertyShape ;
+    sh:path ex:loans ;
+    sh:values [ shnex:count [ shnex:pathValues ex:borrowed ] ] ;
+    sh:maxInclusive 2 ;
+    sh:message "A member may have at most 2 books on loan." .
+
+# --- An expression constraint -----------------------------------------------
+
+# The expression is evaluated for each value node, here each borrowed book,
+# which it reads as the variable "value". It must produce true: the book's
+# minimum age must not be above the age of the member, the focus node.
+ex:BorrowerShape-borrowed a sh:PropertyShape ;
+    sh:path ex:borrowed ;
+    sh:expression [
+        sparql:less-than-or-equal (
+            [ ex:minimumAgeOf ( [ shnex:var "value" ] ) ]
+            [ shnex:pathValues ex:age ]
+        )
+    ] ;
+    sh:message "The book is not suitable for the member's age." .
+
+# --- A function of one's own ------------------------------------------------
+
+# ex:minimumAgeOf ( book ) is the book's ex:minimumAge, or 0 if it has none.
+# A list parameter function reads its arguments with shnex:arg. Queries can
+# call it too, as the SPARQL function ex:minimumAgeOf(?book).
+ex:minimumAgeOf a sh:ListParameterExpressionFunction ;
+    rdfs:subClassOf sh:ListParameterExpression ;
+    sh:bodyExpression [
+        sparql:coalesce (
+            [ shnex:pathValues ex:minimumAge ; shnex:focusNode [ shnex:arg 0 ] ]
+            0
+        )
+    ] .
+
+# --- A shape chosen by the data ---------------------------------------------
+
+# Each book must conform to the shape that its section names.
+ex:BookShape a sh:NodeShape ;
+    sh:targetClass ex:Book ;
+    sh:nodeByExpression [ shnex:pathValues ( ex:section ex:shape ) ] .
+
+ex:FictionShape a sh:NodeShape ;
+    sh:property [ sh:path ex:author ; sh:minCount 1 ] .
+
+ex:ReferenceShape a sh:NodeShape ;
+    sh:property [ sh:path ex:edition ; sh:minCount 1 ; sh:datatype xsd:integer ] .
+
+# --- Data -------------------------------------------------------------------
+
+ex:Fiction   ex:shape ex:FictionShape .
+ex:Reference ex:shape ex:ReferenceShape .
+
+ex:dune    a ex:Book ; ex:section ex:Fiction ; ex:author "Frank Herbert" ; ex:minimumAge 12 .
+ex:emma    a ex:Book ; ex:section ex:Fiction ; ex:author "Jane Austen" .
+ex:it      a ex:Book ; ex:section ex:Fiction ; ex:author "Stephen King" ; ex:minimumAge 16 .
+ex:atlas   a ex:Book ; ex:section ex:Reference .                  # no edition
+
+ex:ada   a ex:Member ; ex:age 36 ; ex:borrowed ex:dune , ex:emma , ex:it .   # three loans
+ex:ben   a ex:Member ; ex:age 11 ; ex:borrowed ex:dune .                     # too young
+ex:cleo  a ex:Member ; ex:age 70 .                                           # not a target
