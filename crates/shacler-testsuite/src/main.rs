@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 use shacler_testsuite::{
-    Outcome, conformance_markdown, earl, run_srl_suite, run_suite, suite_root, table,
+    Outcome, conformance_markdown, earl, run_srl_suite, run_suite, suite_root, table, utc_now,
     validate_cases,
 };
 
@@ -77,11 +77,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    let date = utc_now();
     for (path, runs) in [(earl_path, &runs), (srl_earl_path, &srl_runs)] {
         let Some(path) = path else {
             continue;
         };
-        if let Err(e) = std::fs::write(&path, earl(runs)) {
+        if let Err(e) = std::fs::write(&path, earl(runs, &date)) {
             eprintln!("{}: {e}", path.display());
             return ExitCode::from(2);
         }

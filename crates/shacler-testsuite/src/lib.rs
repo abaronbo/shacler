@@ -755,14 +755,17 @@ pub fn conformance_markdown(runs: &[TestRun], srl_runs: &[TestRun], suite_commit
 
 /// An EARL report in the form the W3C implementation-report page reads: of
 /// the tests of the main manifest, or of the SPARQL-RL tests, which are
-/// reported separately.
-pub fn earl(runs: &[TestRun]) -> String {
+/// reported separately. `date` is the time of the run, an `xsd:dateTime`
+/// such as [`utc_now`] gives, which every result carries as `dc:date`.
+pub fn earl(runs: &[TestRun], date: &str) -> String {
     const SUBJECT: &str = "https://github.com/abaronbo/shacler";
     const DEVELOPER: &str = "https://github.com/abaronbo/";
     const DESCRIPTION: &str = "A SHACL 1.2 engine in Rust, usable as a Rust library, a command-line tool, a WebAssembly package for JavaScript, and a Python package.";
     let mut out = String::new();
+    out.push_str("@prefix dc: <http://purl.org/dc/terms/> .\n");
     out.push_str("@prefix doap: <http://usefulinc.com/ns/doap#> .\n");
-    out.push_str("@prefix earl: <http://www.w3.org/ns/earl#> .\n\n");
+    out.push_str("@prefix earl: <http://www.w3.org/ns/earl#> .\n");
+    out.push_str("@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\n");
     let _ = writeln!(
         out,
         "<{SUBJECT}> a doap:Project, earl:Software, earl:TestSubject ;\n  doap:name \"Shacler {}\" ;\n  doap:description \"{DESCRIPTION}\" ;\n  doap:programming-language \"Rust\" ;\n  doap:repository <{SUBJECT}> ;\n  doap:developer <{DEVELOPER}> .\n",
@@ -782,10 +785,40 @@ pub fn earl(runs: &[TestRun]) -> String {
         };
         let _ = writeln!(
             out,
-            "[ a earl:Assertion ;\n  earl:assertedBy <{SUBJECT}> ;\n  earl:subject <{SUBJECT}> ;\n  earl:test <{test}> ;\n  earl:result [ a earl:TestResult ; earl:mode earl:automatic ; earl:outcome {outcome} ] ] ."
+            "[ a earl:Assertion ;\n  earl:assertedBy <{SUBJECT}> ;\n  earl:subject <{SUBJECT}> ;\n  earl:test <{test}> ;\n  earl:result [ a earl:TestResult ; earl:mode earl:automatic ; earl:outcome {outcome} ;\n    dc:date \"{date}\"^^xsd:dateTime ] ] ."
         );
     }
     out
+}
+
+/// The current time in UTC as an `xsd:dateTime`, to the second, e.g.
+/// `2026-12-02T23:40:00Z`.
+pub fn utc_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    utc_date_time(secs)
+}
+
+/// Seconds since 1970-01-01T00:00:00Z as an `xsd:dateTime` in UTC.
+fn utc_date_time(secs: u64) -> String {
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    // Days to a civil date, after Howard Hinnant's `civil_from_days`.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest / 60 % 60,
+        rest % 60
+    )
 }
 
 /// The inputs of every `sht:Validate` test together with what the native
@@ -871,4 +904,16 @@ pub fn validate_cases() -> Result<String, String> {
         ));
     }
     Ok(format!("[\n{}\n]\n", cases.join(",\n")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utc_date_time;
+
+    #[test]
+    fn date_times_are_in_utc() {
+        assert_eq!(utc_date_time(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_date_time(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc_date_time(1_798_761_599), "2026-12-31T23:59:59Z");
+    }
 }
