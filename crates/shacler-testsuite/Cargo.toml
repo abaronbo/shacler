@@ -1,0 +1,22 @@
+[package]
+name = "shacler-testsuite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Runs the W3C SHACL 1.2 test suite against shacler"
+publish = false
+
+[dependencies]
+shacler.workspace = true
+oxrdf.workspace = true
+
+[dev-dependencies]
+libtest-mimic.workspace = true
+
+[[test]]
+name = "w3c"
+harness = false
+
+[lints]
+workspace = true

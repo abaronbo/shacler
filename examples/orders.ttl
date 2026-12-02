@@ -5,7 +5,7 @@
 
 # SHACL-SPARQL: rules that Core cannot express, written as SPARQL queries.
 #
-#   shacl-rs validate --data examples/orders.ttl
+#   shacler validate --data examples/orders.ttl
 
 # Prefixes for the queries below. A query names them with sh:prefixes, or,
 # without sh:prefixes, gets the ones declared at an ontology like this one.

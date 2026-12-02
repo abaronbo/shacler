@@ -1,0 +1,21 @@
+[package]
+name = "shacler-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Command-line SHACL 1.2 validator"
+
+[[bin]]
+name = "shacler"
+path = "src/main.rs"
+
+[dependencies]
+shacler.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+shacler.workspace = true
+
+[lints]
+workspace = true

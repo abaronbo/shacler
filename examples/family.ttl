@@ -5,8 +5,8 @@
 
 # Inference rules: triples that are computed from the data.
 #
-#   shacl-rs infer --data examples/family.ttl        # the inferred triples
-#   shacl-rs validate --data examples/family.ttl     # validate with them
+#   shacler infer --data examples/family.ttl        # the inferred triples
+#   shacler validate --data examples/family.ttl     # validate with them
 
 # The shapes graph asks for its rules to be executed before validation, so the
 # shapes below see the inferred triples. Queries without sh:prefixes use the

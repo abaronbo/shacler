@@ -7,7 +7,7 @@
 
 # Node expressions: values that are computed while validating.
 #
-#   shacl-rs validate --data examples/library.ttl
+#   shacler validate --data examples/library.ttl
 
 # --- Computed targets -------------------------------------------------------
 

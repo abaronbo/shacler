@@ -16,6 +16,6 @@ if [ ! -x .venv/bin/python ]; then
     fi
 fi
 
-cargo run -q -p shacl-rs-testsuite -- --cases target/validate-cases.json >/dev/null
-(cd crates/shacl-rs-py && VIRTUAL_ENV="$PWD/../../.venv" ../../.venv/bin/maturin develop --release)
-.venv/bin/python -m unittest discover -s crates/shacl-rs-py/tests -v
+cargo run -q -p shacler-testsuite -- --cases target/validate-cases.json >/dev/null
+(cd crates/shacler-py && VIRTUAL_ENV="$PWD/../../.venv" ../../.venv/bin/maturin develop --release)
+.venv/bin/python -m unittest discover -s crates/shacler-py/tests -v

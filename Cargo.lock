@@ -608,7 +608,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shacl-rs"
+name = "shacler"
 version = "0.1.0"
 dependencies = [
  "oxiri",
@@ -622,39 +622,39 @@ dependencies = [
 ]
 
 [[package]]
-name = "shacl-rs-cli"
+name = "shacler-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "shacl-rs",
+ "shacler",
 ]
 
 [[package]]
-name = "shacl-rs-js"
+name = "shacler-js"
 version = "0.1.0"
 dependencies = [
  "getrandom",
  "js-sys",
  "oxsdatatypes",
- "shacl-rs",
+ "shacler",
  "wasm-bindgen",
 ]
 
 [[package]]
-name = "shacl-rs-py"
+name = "shacler-py"
 version = "0.1.0"
 dependencies = [
  "pyo3",
- "shacl-rs",
+ "shacler",
 ]
 
 [[package]]
-name = "shacl-rs-testsuite"
+name = "shacler-testsuite"
 version = "0.1.0"
 dependencies = [
  "libtest-mimic",
  "oxrdf",
- "shacl-rs",
+ "shacler",
 ]
 
 [[package]]

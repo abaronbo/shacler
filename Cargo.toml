@@ -1,10 +1,10 @@
 [workspace]
 members = [
-    "crates/shacl-rs",
-    "crates/shacl-rs-cli",
-    "crates/shacl-rs-js",
-    "crates/shacl-rs-py",
-    "crates/shacl-rs-testsuite",
+    "crates/shacler",
+    "crates/shacler-cli",
+    "crates/shacler-js",
+    "crates/shacler-py",
+    "crates/shacler-testsuite",
 ]
 resolver = "3"
 
@@ -31,7 +31,7 @@ regex = "1"
 thiserror = "2"
 clap = { version = "4", features = ["derive"] }
 libtest-mimic = "0.8"
-shacl-rs = { path = "crates/shacl-rs", version = "0.1.0" }
+shacler = { path = "crates/shacler", version = "0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

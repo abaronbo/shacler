@@ -1,6 +1,9 @@
 /target
-/crates/shacl-rs-js/pkg
-/crates/shacl-rs-js/pkg-node
+/crates/shacler-js/pkg
+/crates/shacler-js/pkg-node
 /.venv
 __pycache__/
 *.so
+/ROADMAP.md
+/vendor/
+.DS_Store

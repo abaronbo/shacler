@@ -6,6 +6,6 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-cargo run -q -p shacl-rs-testsuite -- --cases target/validate-cases.json >/dev/null
-(cd crates/shacl-rs-js && wasm-pack build --target nodejs --out-dir pkg-node --release)
-node --test crates/shacl-rs-js/test/test.mjs
+cargo run -q -p shacler-testsuite -- --cases target/validate-cases.json >/dev/null
+(cd crates/shacler-js && wasm-pack build --target nodejs --out-dir pkg-node --release)
+node --test crates/shacler-js/test/test.mjs

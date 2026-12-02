@@ -1,7 +1,7 @@
 # oxrdf creates blank-node ids with `rand`, which needs a `getrandom` backend
 # on wasm32-unknown-unknown. "wasm_js" takes random bytes from the JavaScript
-# host; `crates/shacl-rs-js` enables the matching getrandom feature. Building
+# host; `crates/shacler-js` enables the matching getrandom feature. Building
 # the engine crate on its own for wasm32 therefore does not work: build
-# `shacl-rs-js`, or override this setting for a host without JavaScript.
+# `shacler-js`, or override this setting for a host without JavaScript.
 [target.wasm32-unknown-unknown]
 rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
