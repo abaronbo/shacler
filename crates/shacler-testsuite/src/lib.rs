@@ -758,13 +758,14 @@ pub fn conformance_markdown(runs: &[TestRun], srl_runs: &[TestRun], suite_commit
 /// reported separately.
 pub fn earl(runs: &[TestRun]) -> String {
     const SUBJECT: &str = "https://github.com/abaronbo/shacler";
+    const DEVELOPER: &str = "https://github.com/abaronbo/";
+    const DESCRIPTION: &str = "A SHACL 1.2 engine in Rust, usable as a Rust library, a command-line tool, a WebAssembly package for JavaScript, and a Python package.";
     let mut out = String::new();
     out.push_str("@prefix doap: <http://usefulinc.com/ns/doap#> .\n");
     out.push_str("@prefix earl: <http://www.w3.org/ns/earl#> .\n\n");
     let _ = writeln!(
         out,
-        "<{SUBJECT}> a doap:Project, earl:Software, earl:TestSubject ;\n  doap:name \"shacler {}\" ;\n  doap:programming-language \"Rust\" .\n",
-        env!("CARGO_PKG_VERSION")
+        "<{SUBJECT}> a doap:Project, earl:Software, earl:TestSubject ;\n  doap:name \"Shacler\" ;\n  doap:description \"{DESCRIPTION}\" ;\n  doap:programming-language \"Rust\" ;\n  doap:repository <{SUBJECT}> ;\n  doap:developer <{DEVELOPER}> .\n"
     );
     for run in runs {
         let outcome = match run.outcome {
