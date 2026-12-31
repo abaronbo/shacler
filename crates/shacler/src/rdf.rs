@@ -39,6 +39,12 @@ impl FromIterator<Triple> for Graph {
     }
 }
 
+/// A triple as a quad of the default graph, for the quad-based serialisers
+/// of `io`.
+pub(crate) fn in_default_graph(triple: &Triple) -> oxrdf::Quad {
+    triple.as_ref().in_graph(GraphNameRef::DefaultGraph).into()
+}
+
 fn iri(p: &str) -> NamedNodeRef<'_> {
     NamedNodeRef::new_unchecked(p)
 }

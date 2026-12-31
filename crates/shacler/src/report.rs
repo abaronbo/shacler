@@ -1,6 +1,9 @@
 //! Validation reports as plain data, with RDF as a serialisation step.
 
+use std::fmt::Write as _;
+
 use crate::io;
+use crate::message::{display_iri, display_term};
 use crate::path::Path;
 use crate::rdf::{BlankNode, Graph, Literal, NamedNode, Term, Triple, named};
 use crate::vocab::{rdf, sh, xsd};
@@ -50,8 +53,9 @@ pub struct ValidationResult {
     pub details: Vec<ValidationResult>,
 }
 
-/// Prefixes used when writing a report as Turtle.
-const REPORT_PREFIXES: [(&str, &str); 3] = [("sh", sh::NS), ("rdf", rdf::NS), ("xsd", xsd::NS)];
+/// Prefixes used when writing a report as Turtle, and for the other syntaxes
+/// that have prefixes.
+pub const REPORT_PREFIXES: [(&str, &str); 3] = [("sh", sh::NS), ("rdf", rdf::NS), ("xsd", xsd::NS)];
 
 impl ValidationReport {
     /// Builds a report from the results of a run.
@@ -122,6 +126,27 @@ impl ValidationReport {
     pub fn to_turtle(&self) -> String {
         io::triples_to_turtle(&self.triples(), &REPORT_PREFIXES)
     }
+
+    /// The report as a readable summary: a line with the conformance and the
+    /// number of results, then each result with its message, value,
+    /// component, constraint and shape, and the results that explain it
+    /// (`sh:detail`) indented below it. The command line's `--format text`
+    /// prints this.
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        let count = self.results.len();
+        let _ = writeln!(
+            out,
+            "Conforms: {} ({count} result{})",
+            self.conforms,
+            if count == 1 { "" } else { "s" }
+        );
+        for result in &self.results {
+            out.push('\n');
+            result.write_text(&mut out, 0);
+        }
+        out
+    }
 }
 
 /// Sorts results, and their details, into a stable order.
@@ -148,6 +173,50 @@ impl ValidationResult {
                 .map(Term::to_string)
                 .unwrap_or_default(),
         )
+    }
+
+    /// One result, followed by the results that explain it, indented.
+    fn write_text(&self, out: &mut String, level: usize) {
+        let indent = "    ".repeat(level);
+        let severity = display_iri(self.severity.as_str());
+        let severity = severity.strip_prefix("sh:").unwrap_or(&severity);
+        let _ = write!(
+            out,
+            "{indent}{severity} at {}",
+            display_term(&self.focus_node)
+        );
+        if let Some(path) = &self.result_path {
+            let _ = write!(out, ", path {path}");
+        }
+        out.push('\n');
+        for message in &self.messages {
+            let _ = writeln!(out, "{indent}  {}", message.value());
+        }
+        if let Some(value) = &self.value {
+            let _ = writeln!(out, "{indent}  value:      {}", display_term(value));
+        }
+        let _ = writeln!(
+            out,
+            "{indent}  component:  {}",
+            display_iri(self.source_constraint_component.as_str())
+        );
+        // A blank-node label says nothing about an inline constraint or shape.
+        if let Some(constraint @ Term::NamedNode(_)) = &self.source_constraint {
+            let _ = writeln!(out, "{indent}  constraint: {}", display_term(constraint));
+        }
+        if self.source_shape.is_named_node() {
+            let _ = writeln!(
+                out,
+                "{indent}  shape:      {}",
+                display_term(&self.source_shape)
+            );
+        }
+        if !self.details.is_empty() {
+            let _ = writeln!(out, "{indent}  because:");
+            for detail in &self.details {
+                detail.write_text(out, level + 1);
+            }
+        }
     }
 
     fn write_rdf(

@@ -3,6 +3,7 @@ the extension into .venv and exports the W3C validate cases together with the
 native engine's results."""
 
 import json
+import re
 import threading
 import unittest
 from pathlib import Path
@@ -306,6 +307,142 @@ ex:CityRule sh:message "No city on {$this}" ;
         for thread in threads:
             thread.join()
         self.assertEqual(outcomes, [False] * 8)
+
+
+FORMATS = ["turtle", "ntriples", "trig", "jsonld", "rdfxml"]
+
+# The same two triples in every syntax.
+SAMPLES = {
+    "turtle": '@prefix ex: <http://ex/> . ex:b a ex:Person ; ex:name "B"@en .',
+    "ntriples": '<http://ex/b> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://ex/Person> .\n'
+    '<http://ex/b> <http://ex/name> "B"@en .',
+    "trig": '@prefix ex: <http://ex/> . ex:g { ex:b a ex:Person } ex:b ex:name "B"@en .',
+    "jsonld": '{"@context": {"@vocab": "http://ex/"}, "@id": "http://ex/b", "@type": "Person",'
+    ' "name": {"@value": "B", "@language": "en"}}',
+    "rdfxml": '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://ex/">'
+    '<ex:Person rdf:about="http://ex/b"><ex:name xml:lang="en">B</ex:name></ex:Person></rdf:RDF>',
+}
+
+
+def unlabelled(text):
+    """Blank-node labels of shapes and inferred triples are random per run."""
+    return re.sub(r"_:[0-9a-f]{20,}", "_:b", text)
+
+
+class Formats(unittest.TestCase):
+    def test_check_syntax(self):
+        for fmt in FORMATS:
+            self.assertEqual(shacler.check_syntax(SAMPLES[fmt], fmt), {"triples": 2}, fmt)
+            self.assertEqual(shacler.check_syntax(SAMPLES[fmt], format=fmt), {"triples": 2}, fmt)
+        self.assertEqual(shacler.check_syntax(SAMPLES["turtle"]), {"triples": 2})
+        self.assertEqual(shacler.check_syntax(SAMPLES["turtle"], None, None), {"triples": 2})
+        self.assertEqual(shacler.check_syntax("", "turtle"), {"triples": 0})
+        self.assertEqual(shacler.check_syntax("<a> <p> <o> .", base_iri="http://ex/"), {"triples": 1})
+        self.assertEqual(
+            shacler.check_syntax('{"@id": "a", "http://ex/p": 1}', "jsonld", "http://ex/"),
+            {"triples": 1},
+        )
+
+    def test_check_syntax_errors(self):
+        for fmt in FORMATS:
+            with self.assertRaises(shacler.ParseError, msg=fmt) as caught:
+                shacler.check_syntax("<<< not rdf", fmt)
+            self.assertIsNone(caught.exception.source, fmt)
+            self.assertIsInstance(caught.exception, ValueError)
+        with self.assertRaises(ValueError) as caught:
+            shacler.check_syntax("", "xml")
+        for fmt in FORMATS:
+            self.assertIn(fmt, str(caught.exception))
+
+    def test_jsonld_never_loads_a_remote_context(self):
+        remote = '{"@context": "http://example.invalid/context.jsonld", "@id": "http://ex/a", "name": "A"}'
+        with self.assertRaises(shacler.ParseError):
+            shacler.check_syntax(remote, "jsonld")
+        with self.assertRaises(shacler.ParseError) as caught:
+            shacler.validate(remote, SHAPES, data_format="jsonld")
+        self.assertEqual(caught.exception.source, "data")
+        with self.assertRaises(shacler.ParseError) as caught:
+            shacler.Shapes(remote, format="jsonld")
+        self.assertEqual(caught.exception.source, "shapes")
+
+    def test_every_input_format(self):
+        shapes = PREFIXES + "ex:S a sh:NodeShape ; sh:targetClass ex:Person ; sh:property [ sh:path ex:name ; sh:minCount 2 ] ."
+        reference = shacler.infer_rules(SAMPLES["turtle"], SRL)
+        for fmt in FORMATS:
+            report = shacler.validate(SAMPLES[fmt], shapes, data_format=fmt)
+            self.assertFalse(report.conforms, fmt)
+            self.assertEqual(len(report), 1, fmt)
+            self.assertEqual(report.results[0]["focusNode"]["value"], "http://ex/b", fmt)
+            self.assertEqual(len(shacler.infer(SAMPLES[fmt], RULES, data_format=fmt)["triples"]), 3, fmt)
+            self.assertEqual(
+                len(shacler.infer_rules(SAMPLES[fmt], SRL, data_format=fmt)["triples"]),
+                len(reference["triples"]),
+                fmt,
+            )
+            self.assertEqual(len(shacler.Shapes(SAMPLES[fmt], format=fmt)), 0, fmt)
+        jsonld = """{"@context": {"sh": "http://www.w3.org/ns/shacl#", "ex": "http://ex/"},
+            "@id": "ex:S", "@type": "sh:NodeShape", "sh:targetClass": {"@id": "ex:Person"},
+            "sh:property": {"sh:path": {"@id": "ex:name"}, "sh:minCount": 2}}"""
+        report = shacler.validate(SAMPLES["turtle"], jsonld, shapes_format="jsonld")
+        self.assertEqual(len(report), 1)
+
+    def test_report_output_and_text(self):
+        bad = shacler.validate(BAD, SHAPES)
+        self.assertEqual(bad.output, bad.to_turtle())
+        self.assertTrue(bad.to_text().startswith("Conforms: false (2 results)\n"))
+        self.assertIn("Violation at <http://ex/b>", bad.to_text())
+        self.assertIn("because:", bad.to_text())
+        self.assertTrue(shacler.validate(GOOD, SHAPES).to_text().startswith("Conforms: true (0 results)\n"))
+
+        shapes = shacler.Shapes(SHAPES)
+        reference = shacler.check_syntax(bad.to_turtle())["triples"]
+        for fmt in FORMATS:
+            for report in (
+                shacler.validate(BAD, SHAPES, output_format=fmt),
+                shapes.validate(BAD, output_format=fmt),
+            ):
+                self.assertEqual(unlabelled(report.to_turtle()), unlabelled(bad.to_turtle()), fmt)
+                self.assertEqual(unlabelled(report.to_text()), unlabelled(bad.to_text()), fmt)
+                self.assertEqual(shacler.check_syntax(report.output, fmt)["triples"], reference, fmt)
+        self.assertIn('"@context"', shapes.validate(BAD, output_format="jsonld").output)
+        self.assertIn("<rdf:RDF", shapes.validate(BAD, output_format="rdfxml").output)
+        with self.assertRaises(ValueError):
+            shacler.validate(BAD, SHAPES, output_format="xml")
+
+    def test_inferred_output(self):
+        plain = shacler.infer(GOOD, RULES)
+        self.assertEqual(plain["output"], plain["turtle"])
+        plain_rules = shacler.infer_rules(GOOD, SRL)
+        self.assertEqual(plain_rules["output"], plain_rules["turtle"])
+        shapes = shacler.Shapes(RULES)
+        rules = shacler.RuleSet(SRL)
+        for fmt in FORMATS:
+            for inferred, ref in (
+                (shacler.infer(GOOD, RULES, output_format=fmt), plain),
+                (shapes.infer(GOOD, output_format=fmt), plain),
+                (shacler.infer_rules(GOOD, SRL, output_format=fmt), plain_rules),
+                (rules.infer(GOOD, output_format=fmt), plain_rules),
+            ):
+                self.assertEqual(unlabelled(inferred["turtle"]), unlabelled(ref["turtle"]), fmt)
+                self.assertEqual(len(inferred["triples"]), len(ref["triples"]), fmt)
+                self.assertEqual(
+                    shacler.check_syntax(inferred["output"], fmt)["triples"], len(ref["triples"]), fmt
+                )
+        self.assertIn("@prefix ex: <http://ex/>", shacler.infer_rules(GOOD, SRL, output_format="trig")["output"])
+        with self.assertRaises(ValueError):
+            shacler.infer(GOOD, RULES, output_format="xml")
+        with self.assertRaises(ValueError):
+            shacler.infer_rules(GOOD, SRL, output_format="xml")
+
+    def test_a_result_jsonld_cannot_hold_is_an_error(self):
+        shapes = PREFIXES + "ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:datatype <http://www.w3.org/2001/XMLSchema#string> ] ."
+        data = PREFIXES + "ex:a ex:p <<( ex:x ex:y ex:z )>> ."
+        report = shacler.validate(data, shapes, output_format="rdfxml")
+        self.assertEqual(report.results[0]["value"]["type"], "triple")
+        with self.assertRaises(shacler.ShaclFailure) as caught:
+            shacler.validate(data, shapes, output_format="jsonld")
+        self.assertEqual(caught.exception.kind, "unsupported")
+        self.assertIn("jsonld", str(caught.exception))
 
 
 class W3CSuite(unittest.TestCase):
