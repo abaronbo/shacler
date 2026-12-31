@@ -19,6 +19,8 @@ sparql = ["dep:spargebra", "dep:spareval"]
 [dependencies]
 oxrdf.workspace = true
 oxttl.workspace = true
+oxjsonld.workspace = true
+oxrdfxml.workspace = true
 oxsdatatypes.workspace = true
 oxiri.workspace = true
 regex.workspace = true

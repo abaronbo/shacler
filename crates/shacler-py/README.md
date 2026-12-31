@@ -10,7 +10,13 @@ print(report.conforms)
 for result in report.results:
     print(result["focusNode"]["value"], result["messages"][0]["value"])
 print(report.to_turtle())
+print(report.to_text())
 ```
+
+Input is Turtle by default; `data_format`, `shapes_format` and `format` also take
+`"ntriples"`, `"trig"`, `"jsonld"` and `"rdfxml"`. `output_format` does the
+same for `report.output` and `inferred["output"]`, and `shacler.check_syntax(text,
+format)` returns `{"triples": n}` or raises `ParseError`.
 
 To validate several data graphs against the same shapes, compile them once:
 

@@ -276,6 +276,159 @@ test("SPARQL-RL errors are typed", () => {
   assert.ok(thrown(() => new shacl.RuleSet(SRL, { baseIri: 1 })) instanceof TypeError);
 });
 
+// Blank-node labels of shapes and inferred triples are random per run.
+const unlabelled = (text) => text.replace(/_:[0-9a-f]{20,}/g, "_:b");
+
+const FORMATS = ["turtle", "ntriples", "trig", "jsonld", "rdfxml"];
+
+// The same two triples in every syntax.
+const SAMPLES = {
+  turtle: `@prefix ex: <http://ex/> . ex:b a ex:Person ; ex:name "B"@en .`,
+  ntriples:
+    `<http://ex/b> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://ex/Person> .\n` +
+    `<http://ex/b> <http://ex/name> "B"@en .`,
+  trig: `@prefix ex: <http://ex/> . ex:g { ex:b a ex:Person } ex:b ex:name "B"@en .`,
+  jsonld: `{"@context": {"@vocab": "http://ex/"}, "@id": "http://ex/b", "@type": "Person",
+            "name": {"@value": "B", "@language": "en"}}`,
+  rdfxml: `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://ex/">
+             <ex:Person rdf:about="http://ex/b"><ex:name xml:lang="en">B</ex:name></ex:Person></rdf:RDF>`,
+};
+
+const thrown = (fn) => {
+  try {
+    fn();
+  } catch (e) {
+    return e;
+  }
+  assert.fail("expected an error");
+};
+
+test("checkSyntax counts the triples of every format", () => {
+  for (const format of FORMATS) {
+    assert.deepEqual(shacl.checkSyntax(SAMPLES[format], format), { triples: 2 }, format);
+  }
+  assert.deepEqual(shacl.checkSyntax(SAMPLES.turtle), { triples: 2 });
+  assert.deepEqual(shacl.checkSyntax(SAMPLES.turtle, null, null), { triples: 2 });
+  assert.deepEqual(shacl.checkSyntax("", "turtle"), { triples: 0 });
+  // A base IRI resolves relative IRIs.
+  assert.deepEqual(shacl.checkSyntax("<a> <p> <o> .", "turtle", "http://ex/"), { triples: 1 });
+  assert.deepEqual(shacl.checkSyntax(`{"@id": "a", "http://ex/p": 1}`, "jsonld", "http://ex/"), { triples: 1 });
+});
+
+test("checkSyntax throws a parse error without a source", () => {
+  for (const format of FORMATS) {
+    const error = thrown(() => shacl.checkSyntax("<<< not rdf", format));
+    assert.equal(error.name, "ShaclParseError", format);
+    assert.equal(error.kind, "parse", format);
+    assert.equal(error.source, undefined, format);
+    assert.ok(error.message.length > 0, format);
+  }
+  assert.ok(thrown(() => shacl.checkSyntax("<a> <p> <o> .", "turtle", "not an iri")) instanceof Error);
+  const unknown = thrown(() => shacl.checkSyntax("", "xml"));
+  assert.ok(unknown instanceof TypeError);
+  for (const format of FORMATS) assert.ok(unknown.message.includes(`"${format}"`), unknown.message);
+});
+
+test("JSON-LD never loads a remote context", () => {
+  const remote = `{"@context": "http://example.invalid/context.jsonld", "@id": "http://ex/a", "name": "A"}`;
+  const error = thrown(() => shacl.checkSyntax(remote, "jsonld"));
+  assert.equal(error.name, "ShaclParseError");
+  assert.equal(thrown(() => shacl.validate(remote, SHAPES, { dataFormat: "jsonld" })).source, "data");
+  assert.equal(thrown(() => new shacl.Shapes(remote, { format: "jsonld" })).source, "shapes");
+});
+
+test("every input format is accepted for data, shapes and rules data", () => {
+  const shapes = `${PREFIXES} ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+    sh:property [ sh:path ex:name ; sh:minCount 2 ] .`;
+  for (const format of FORMATS) {
+    const report = shacl.validate(SAMPLES[format], shapes, { dataFormat: format });
+    assert.equal(report.conforms, false, format);
+    assert.equal(report.results.length, 1, format);
+    assert.equal(report.results[0].focusNode.value, "http://ex/b", format);
+    assert.equal(shacl.infer(SAMPLES[format], RULES, { dataFormat: format }).triples.length, 3, format);
+    assert.equal(
+      shacl.inferRules(SAMPLES[format], SRL, { dataFormat: format }).triples.length,
+      shacl.inferRules(SAMPLES.turtle, SRL).triples.length,
+      format,
+    );
+    assert.equal(new shacl.Shapes(SAMPLES[format], { format }).size, 0, format);
+  }
+  // Shapes in another syntax: the same shape as JSON-LD.
+  const jsonld = `{"@context": {"sh": "http://www.w3.org/ns/shacl#", "ex": "http://ex/"},
+    "@id": "ex:S", "@type": "sh:NodeShape", "sh:targetClass": {"@id": "ex:Person"},
+    "sh:property": {"sh:path": {"@id": "ex:name"}, "sh:minCount": 2}}`;
+  const report = shacl.validate(SAMPLES.turtle, jsonld, { shapesFormat: "jsonld" });
+  assert.equal(report.results.length, 1);
+  assert.ok(thrown(() => shacl.validate(GOOD, SHAPES, { dataFormat: "xml" })) instanceof TypeError);
+});
+
+test("outputFormat writes the report, and text summarises it", () => {
+  const bad = shacl.validate(BAD, SHAPES);
+  assert.equal(bad.output, bad.turtle);
+  assert.equal(unlabelled(shacl.validate(BAD, SHAPES, { outputFormat: null }).output), unlabelled(bad.turtle));
+  assert.match(bad.text, /^Conforms: false \(2 results\)\n/);
+  assert.match(bad.text, /Violation at <http:\/\/ex\/b>/);
+  assert.match(bad.text, /because:/);
+  assert.match(shacl.validate(GOOD, SHAPES).text, /^Conforms: true \(0 results\)\n$/);
+
+  const shapes = new shacl.Shapes(SHAPES);
+  for (const format of FORMATS) {
+    for (const report of [shacl.validate(BAD, SHAPES, { outputFormat: format }), shapes.validate(BAD, { outputFormat: format })]) {
+      assert.equal(unlabelled(report.turtle), unlabelled(bad.turtle), format);
+      assert.equal(unlabelled(report.text), unlabelled(bad.text), format);
+      assert.notEqual(report.output, "", format);
+      // The report graph has the same number of triples whatever the syntax.
+      assert.equal(shacl.checkSyntax(report.output, format).triples, shacl.checkSyntax(bad.turtle).triples, format);
+    }
+  }
+  assert.match(shapes.validate(BAD, { outputFormat: "ntriples" }).output, /<http:\/\/www.w3.org\/ns\/shacl#conforms> "false"/);
+  assert.match(shapes.validate(BAD, { outputFormat: "jsonld" }).output, /"@context"/);
+  assert.match(shapes.validate(BAD, { outputFormat: "rdfxml" }).output, /<rdf:RDF/);
+  shapes.free();
+  assert.ok(thrown(() => shacl.validate(BAD, SHAPES, { outputFormat: "xml" })) instanceof TypeError);
+  assert.ok(thrown(() => shacl.validate(BAD, SHAPES, { outputFormat: 1 })) instanceof TypeError);
+});
+
+test("outputFormat writes the inferred triples", () => {
+  const plain = shacl.infer(GOOD, RULES);
+  assert.equal(plain.output, plain.turtle);
+  const shapes = new shacl.Shapes(RULES);
+  const rules = new shacl.RuleSet(SRL);
+  const plainRules = shacl.inferRules(GOOD, SRL);
+  assert.equal(plainRules.output, plainRules.turtle);
+  assert.equal(plain.triples.length, 3);
+  for (const format of FORMATS) {
+    const results = [
+      [shacl.infer(GOOD, RULES, { outputFormat: format }), plain],
+      [shapes.infer(GOOD, { outputFormat: format }), plain],
+      [shacl.inferRules(GOOD, SRL, { outputFormat: format }), plainRules],
+      [rules.infer(GOOD, { outputFormat: format }), plainRules],
+    ];
+    for (const [inferred, reference] of results) {
+      assert.equal(unlabelled(inferred.turtle), unlabelled(reference.turtle), format);
+      assert.deepEqual(inferred.triples.length, reference.triples.length, format);
+      assert.equal(shacl.checkSyntax(inferred.output, format).triples, reference.triples.length, format);
+    }
+  }
+  assert.match(shacl.inferRules(GOOD, SRL, { outputFormat: "trig" }).output, /@prefix ex: <http:\/\/ex\/>/);
+  shapes.free();
+  rules.free();
+  assert.ok(thrown(() => shacl.infer(GOOD, RULES, { outputFormat: "xml" })) instanceof TypeError);
+  assert.ok(thrown(() => shacl.inferRules(GOOD, SRL, { outputFormat: "xml" })) instanceof TypeError);
+});
+
+test("a result JSON-LD cannot hold is an error, not a crash", () => {
+  const shapes = `${PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+    sh:property [ sh:path ex:p ; sh:datatype <http://www.w3.org/2001/XMLSchema#string> ] .`;
+  const data = `${PREFIXES} ex:a ex:p <<( ex:x ex:y ex:z )>> .`;
+  const report = shacl.validate(data, shapes, { outputFormat: "rdfxml" });
+  assert.equal(report.results[0].value.type, "triple");
+  const error = thrown(() => shacl.validate(data, shapes, { outputFormat: "jsonld" }));
+  assert.equal(error.name, "ShaclFailure");
+  assert.equal(error.kind, "unsupported");
+  assert.match(error.message, /jsonld/);
+});
+
 // Blank-node labels are random per parse, so they are masked before
 // comparing, and results are compared as multisets.
 function canonical(report) {

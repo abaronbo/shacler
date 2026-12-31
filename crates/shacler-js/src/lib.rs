@@ -3,9 +3,9 @@
 //! The bindings are deliberately thin: text in, a plain JavaScript object
 //! out. See the TypeScript declarations below for the shape of the API.
 
-use js_sys::{Array, Error, JSON, Reflect};
+use js_sys::{Array, Error, JSON, Object, Reflect};
 use shacler::rdf::named;
-use shacler::report::{string_to_json, term_to_json, triples_to_json};
+use shacler::report::{REPORT_PREFIXES, string_to_json, term_to_json, triples_to_json};
 use shacler::vocab::sh;
 use shacler::{Graph, NamedNode, Options, io};
 use wasm_bindgen::prelude::*;
@@ -20,7 +20,12 @@ export type Term =
   | { type: "triple"; subject: Term; predicate: Term; object: Term };
 
 export type Severity = "violation" | "warning" | "info";
-export type Format = "turtle" | "ntriples";
+/**
+ * An RDF syntax. "trig" is read into one graph: the default graph and all
+ * named graphs are merged. JSON-LD documents cannot load remote contexts:
+ * one that needs a remote @context is a syntax error.
+ */
+export type Format = "turtle" | "ntriples" | "trig" | "jsonld" | "rdfxml";
 
 export interface ShapesOptions {
   /** Syntax of the shapes text. Default: "turtle". */
@@ -50,6 +55,8 @@ export interface ValidateOptions {
   maxRuleIterations?: number;
   /** How many triples rules may infer. Default: 1000000. */
   maxInferredTriples?: number;
+  /** Syntax of the `output` field of the report. Default: "turtle". */
+  outputFormat?: Format;
 }
 
 export interface InferOptions {
@@ -67,6 +74,8 @@ export interface InferOptions {
   maxRuleIterations?: number;
   /** How many triples rules may infer. Default: 1000000. */
   maxInferredTriples?: number;
+  /** Syntax of the `output` field of the result. Default: "turtle". */
+  outputFormat?: Format;
 }
 
 /** Options of the one-call `infer` function. */
@@ -89,6 +98,8 @@ export interface RuleSetInferOptions {
   dataBaseIri?: string;
   /** How many triples rules may infer. Default: 1000000. */
   maxInferredTriples?: number;
+  /** Syntax of the `output` field of the result. Default: "turtle". */
+  outputFormat?: Format;
 }
 
 /** Options of the one-call `inferRules` function. */
@@ -109,6 +120,8 @@ export interface Inferred {
   triples: Triple[];
   /** The same triples as Turtle. */
   turtle: string;
+  /** The same triples in the syntax of the `outputFormat` option (Turtle by default). */
+  output: string;
 }
 
 /** Options of the one-call `validate` function. */
@@ -145,6 +158,16 @@ export interface ValidationReport {
   results: ValidationResult[];
   /** The report as Turtle, in the SHACL validation report vocabulary. */
   turtle: string;
+  /** The report graph in the syntax of the `outputFormat` option (Turtle by default). */
+  output: string;
+  /** The report as a readable summary, one block per result. */
+  text: string;
+}
+
+/** The result of `checkSyntax`. */
+export interface SyntaxCheck {
+  /** The number of triples of the parsed graph. */
+  triples: number;
 }
 
 /** A shape that cannot be used for validation. */
@@ -157,9 +180,12 @@ export interface Diagnostic {
 
 /**
  * Errors thrown by this module are `Error` objects with:
- * - `name`: "ShaclParseError" (with `source`: "data" | "shapes" | "rules")
- *   for a syntax error in the input, or "ShaclFailure" when validation or
- *   the execution of rules could not be carried out;
+ * - `name`: "ShaclParseError" (with `source`: "data" | "shapes" | "rules",
+ *   except from `checkSyntax`, which sets none) for a syntax error in the
+ *   input, or "ShaclFailure" when validation or the execution of rules could
+ *   not be carried out, or when the result cannot be written in the
+ *   requested `outputFormat` (kind "unsupported": JSON-LD cannot hold RDF 1.2
+ *   triple terms);
  * - `kind`: "parse", "illFormedShapesGraph", "unsupportedRecursion",
  *   "resourceLimit", "nodeExpression", "sparql", "rule" or "unsupported".
  *
@@ -242,22 +268,33 @@ fn strings_option(options: &JsValue, key: &str) -> Result<Option<Vec<String>>, J
         .map(Some)
 }
 
+/// A format name from the caller; `None` means Turtle.
+fn format_of(name: Option<&str>) -> Result<io::Format, JsValue> {
+    name.map_or(Ok(io::Format::Turtle), |name| {
+        name.parse().map_err(|message: String| type_error(&message))
+    })
+}
+
 fn parse(
     source: &str,
     text: &str,
     format: Option<String>,
     base_iri: Option<String>,
 ) -> Result<Graph, JsValue> {
-    let graph = match format.as_deref() {
-        None | Some("turtle") => io::parse_turtle(text, base_iri.as_deref()),
-        Some("ntriples") => io::parse_ntriples(text),
-        Some(other) => {
-            return Err(type_error(&format!(
-                "unknown format \"{other}\": use \"turtle\" or \"ntriples\""
-            )));
-        }
-    };
-    graph.map_err(|e| parse_error(source, &e))
+    io::parse(text, format_of(format.as_deref())?, base_iri.as_deref())
+        .map_err(|e| parse_error(source, &e))
+}
+
+/// The `outputFormat` option; Turtle if absent.
+fn output_format(options: &JsValue) -> Result<io::Format, JsValue> {
+    format_of(string_option(options, "outputFormat")?.as_deref())
+}
+
+/// A graph as text in the `outputFormat` of the options.
+fn output(graph: &Graph, options: &JsValue, prefixes: &[(&str, &str)]) -> Result<String, JsValue> {
+    let format = output_format(options)?;
+    io::serialize(graph, format, prefixes)
+        .map_err(|e| error("ShaclFailure", "unsupported", &e.to_string()).into())
 }
 
 fn run_options(options: &JsValue) -> Result<Options, JsValue> {
@@ -348,11 +385,15 @@ fn run_infer(shapes: &shacler::Shapes, data: &str, options: &JsValue) -> Result<
     let rule_sets = rule_sets.map_err(|e| type_error(&format!("ruleSets: invalid IRI: {e}")))?;
     let graph = shacler::infer(&data, shapes, &engine_options(options)?, &rule_sets)
         .map_err(|f| failure(&f))?;
-    inferred(&graph, &[])
+    inferred(&graph, &[], options)
 }
 
-/// The inferred triples as an object with `triples` and `turtle`.
-fn inferred(graph: &Graph, prefixes: &[(String, String)]) -> Result<JsValue, JsValue> {
+/// The inferred triples as an object with `triples`, `turtle` and `output`.
+fn inferred(
+    graph: &Graph,
+    prefixes: &[(String, String)],
+    options: &JsValue,
+) -> Result<JsValue, JsValue> {
     let prefixes: Vec<(&str, &str)> = prefixes
         .iter()
         .map(|(prefix, namespace)| (prefix.as_str(), namespace.as_str()))
@@ -363,6 +404,8 @@ fn inferred(graph: &Graph, prefixes: &[(String, String)]) -> Result<JsValue, JsV
         &"turtle".into(),
         &io::to_turtle(graph, &prefixes).into(),
     )?;
+    let written = output(graph, options, &prefixes)?;
+    Reflect::set(&object, &"output".into(), &written.into())?;
     Ok(object)
 }
 
@@ -392,7 +435,7 @@ fn run_rules(
         string_option(options, "dataBaseIri")?,
     )?;
     let defaults = Options::default();
-    let options = Options {
+    let engine = Options {
         max_inferred_triples: count_option(
             options,
             "maxInferredTriples",
@@ -400,8 +443,8 @@ fn run_rules(
         )?,
         ..defaults
     };
-    let graph = shacler::srl::infer(&data, rules, &options).map_err(|f| failure(&f))?;
-    inferred(&graph, rules.prefixes())
+    let graph = shacler::srl::infer(&data, rules, &engine).map_err(|f| failure(&f))?;
+    inferred(&graph, rules.prefixes(), options)
 }
 
 fn run(shapes: &shacler::Shapes, data: &str, options: &JsValue) -> Result<JsValue, JsValue> {
@@ -415,6 +458,14 @@ fn run(shapes: &shacler::Shapes, data: &str, options: &JsValue) -> Result<JsValu
         shacler::validate(&data, shapes, &run_options(options)?).map_err(|f| failure(&f))?;
     let object = JSON::parse(&report.to_json())?;
     Reflect::set(&object, &"turtle".into(), &report.to_turtle().into())?;
+    let written = if output_format(options)? == io::Format::Turtle {
+        report.to_turtle()
+    } else {
+        let graph: Graph = report.triples().into_iter().collect();
+        output(&graph, options, &REPORT_PREFIXES)?
+    };
+    Reflect::set(&object, &"output".into(), &written.into())?;
+    Reflect::set(&object, &"text".into(), &report.to_text().into())?;
     Ok(object)
 }
 
@@ -584,6 +635,22 @@ pub fn validate(
         string_option(&options, "shapesBaseIri")?,
     )?;
     run(&shacler::Shapes::compile(&graph), data, &options)
+}
+
+/// Parses a text in the given format and returns the number of triples.
+/// Throws a `ShaclParseError` (with no `source`) if the text is not valid.
+#[wasm_bindgen(js_name = checkSyntax, unchecked_return_type = "SyntaxCheck")]
+pub fn check_syntax(
+    text: &str,
+    #[wasm_bindgen(unchecked_param_type = "Format | null | undefined")] format: Option<String>,
+    #[wasm_bindgen(js_name = baseIri, unchecked_param_type = "string | null | undefined")]
+    base_iri: Option<String>,
+) -> Result<JsValue, JsValue> {
+    let graph = io::parse(text, format_of(format.as_deref())?, base_iri.as_deref())
+        .map_err(|problem| error("ShaclParseError", "parse", &problem.to_string()))?;
+    let object = Object::new();
+    Reflect::set(&object, &"triples".into(), &(graph.len() as f64).into())?;
+    Ok(object.into())
 }
 
 /// The version of the engine.

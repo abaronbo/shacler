@@ -7,7 +7,7 @@
 use pyo3::exceptions::{PyException, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use shacler::rdf::named;
-use shacler::report::{string_to_json, term_to_json, triples_to_json};
+use shacler::report::{REPORT_PREFIXES, string_to_json, term_to_json, triples_to_json};
 use shacler::vocab::sh;
 use shacler::{Graph, NamedNode, Options, ValidationReport, io};
 
@@ -25,7 +25,7 @@ pyo3::create_exception!(
     ParseError,
     PyValueError,
     "The data, shapes or rules text is not valid. The `source` attribute is\n\
-     'data', 'shapes' or 'rules'."
+     'data', 'shapes' or 'rules', or None for `check_syntax`."
 );
 
 fn failure(py: Python<'_>, failure: &shacler::Failure) -> PyErr {
@@ -41,20 +41,59 @@ fn parse(
     format: &str,
     base_iri: Option<&str>,
 ) -> PyResult<Graph> {
-    let graph = match format {
-        "turtle" => py.detach(|| io::parse_turtle(text, base_iri)),
-        "ntriples" => py.detach(|| io::parse_ntriples(text)),
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "unknown format '{other}': use 'turtle' or 'ntriples'"
-            )));
-        }
-    };
-    graph.map_err(|e| {
-        let error = ParseError::new_err(format!("{source}: {e}"));
-        let _ = error.value(py).setattr("source", source);
-        error
-    })
+    let format = format_of(format)?;
+    py.detach(|| io::parse(text, format, base_iri))
+        .map_err(|e| {
+            let error = ParseError::new_err(format!("{source}: {e}"));
+            let _ = error.value(py).setattr("source", source);
+            error
+        })
+}
+
+/// A format name: 'turtle', 'ntriples', 'trig', 'jsonld' or 'rdfxml'.
+fn format_of(name: &str) -> PyResult<io::Format> {
+    name.parse().map_err(PyValueError::new_err)
+}
+
+/// A graph as text in the given format. A graph that the syntax cannot hold
+/// (JSON-LD has no RDF 1.2 triple terms) is a `ShaclFailure` of kind
+/// 'unsupported'.
+fn write(
+    py: Python<'_>,
+    graph: &Graph,
+    format: io::Format,
+    prefixes: &[(&str, &str)],
+) -> PyResult<String> {
+    py.detach(|| io::serialize(graph, format, prefixes))
+        .map_err(|e| {
+            let error = ShaclFailure::new_err(e.to_string());
+            let _ = error.value(py).setattr("kind", "unsupported");
+            error
+        })
+}
+
+/// Parses a text in the given format and returns the number of triples, as a
+/// dict `{"triples": n}`. Raises `ParseError` (with `source` None) if the
+/// text is not valid.
+#[pyfunction]
+#[pyo3(signature = (text, format = None, base_iri = None))]
+fn check_syntax<'py>(
+    py: Python<'py>,
+    text: &str,
+    format: Option<&str>,
+    base_iri: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let format = format_of(format.unwrap_or("turtle"))?;
+    let graph = py
+        .detach(|| io::parse(text, format, base_iri))
+        .map_err(|e| {
+            let error = ParseError::new_err(e.to_string());
+            let _ = error.value(py).setattr("source", py.None());
+            error
+        })?;
+    let result = pyo3::types::PyDict::new(py);
+    result.set_item("triples", graph.len())?;
+    Ok(result.into_any())
 }
 
 /// The limits of a run, which validation and the execution of rules share.
@@ -141,13 +180,14 @@ fn options(
 }
 
 /// Executes the rules and returns the inferred triples as a dict with
-/// `triples` and `turtle`.
+/// `triples`, `turtle` and `output`.
 fn run_infer<'py>(
     py: Python<'py>,
     shapes: &shacler::Shapes,
     data: &Graph,
     options: &Options,
     rule_sets: Option<Vec<String>>,
+    output_format: io::Format,
 ) -> PyResult<Bound<'py, PyAny>> {
     let rule_sets: Result<Vec<NamedNode>, _> = rule_sets
         .unwrap_or_default()
@@ -159,14 +199,15 @@ fn run_infer<'py>(
     let graph = py
         .detach(|| shacler::infer(data, shapes, options, &rule_sets))
         .map_err(|f| failure(py, &f))?;
-    inferred(py, &graph, &[])
+    inferred(py, &graph, &[], output_format)
 }
 
-/// The inferred triples as a dict with `triples` and `turtle`.
+/// The inferred triples as a dict with `triples`, `turtle` and `output`.
 fn inferred<'py>(
     py: Python<'py>,
     graph: &Graph,
     prefixes: &[(String, String)],
+    output_format: io::Format,
 ) -> PyResult<Bound<'py, PyAny>> {
     let prefixes: Vec<(&str, &str)> = prefixes
         .iter()
@@ -174,6 +215,7 @@ fn inferred<'py>(
         .collect();
     let result = loads(py, &format!("{{\"triples\":{}}}", triples_to_json(graph)))?;
     result.set_item("turtle", io::to_turtle(graph, &prefixes))?;
+    result.set_item("output", write(py, graph, output_format, &prefixes)?)?;
     Ok(result)
 }
 
@@ -214,12 +256,13 @@ fn rule_set(
 }
 
 /// Evaluates a rule set and returns the inferred triples as a dict with
-/// `triples` and `turtle`.
+/// `triples`, `turtle` and `output`.
 fn run_rules<'py>(
     py: Python<'py>,
     rules: &shacler::srl::RuleSet,
     data: &Graph,
     max_inferred_triples: usize,
+    output_format: io::Format,
 ) -> PyResult<Bound<'py, PyAny>> {
     if max_inferred_triples == 0 {
         return Err(PyValueError::new_err(
@@ -233,7 +276,7 @@ fn run_rules<'py>(
     let graph = py
         .detach(|| shacler::srl::infer(data, rules, &options))
         .map_err(|f| failure(py, &f))?;
-    inferred(py, &graph, rules.prefixes())
+    inferred(py, &graph, rules.prefixes(), output_format)
 }
 
 /// A compiled shapes graph from text or from a `Shapes` object.
@@ -260,11 +303,19 @@ fn run(
     shapes: &shacler::Shapes,
     data: &Graph,
     options: &Options,
+    output_format: io::Format,
 ) -> PyResult<Report> {
     // The engine holds no Python objects, so other threads can run meanwhile.
-    py.detach(|| shacler::validate(data, shapes, options))
-        .map(|inner| Report { inner })
-        .map_err(|f| failure(py, &f))
+    let inner = py
+        .detach(|| shacler::validate(data, shapes, options))
+        .map_err(|f| failure(py, &f))?;
+    let output = if output_format == io::Format::Turtle {
+        inner.to_turtle()
+    } else {
+        let graph: Graph = inner.triples().into_iter().collect();
+        write(py, &graph, output_format, &REPORT_PREFIXES)?
+    };
+    Ok(Report { inner, output })
 }
 
 fn loads<'py>(py: Python<'py>, json: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -321,7 +372,7 @@ impl Shapes {
     #[pyo3(signature = (data, *, data_format = "turtle", data_base_iri = None,
         allow_severity = None, conformance_disallows = None,
         subclass_of_in_shapes_graph = false, details = true, default_messages = true,
-        max_depth = 256, max_rule_iterations = 1000, max_inferred_triples = 1_000_000))]
+        max_depth = 256, max_rule_iterations = 1000, max_inferred_triples = 1_000_000, output_format = "turtle"))]
     #[allow(clippy::too_many_arguments)]
     fn validate(
         &self,
@@ -337,6 +388,7 @@ impl Shapes {
         max_depth: usize,
         max_rule_iterations: usize,
         max_inferred_triples: usize,
+        output_format: &str,
     ) -> PyResult<Report> {
         let options = options(
             allow_severity,
@@ -350,17 +402,18 @@ impl Shapes {
                 max_inferred_triples,
             },
         )?;
+        let output_format = format_of(output_format)?;
         let data = parse(py, "data", data, data_format, data_base_iri)?;
-        run(py, &self.inner, &data, &options)
+        run(py, &self.inner, &data, &options, output_format)
     }
 
     /// Executes the inference rules of the shapes graph on a data graph
     /// given as text, and returns the inferred triples: a dict with
-    /// `triples` (dicts with `subject`, `predicate` and `object`) and
-    /// `turtle`.
+    /// `triples` (dicts with `subject`, `predicate` and `object`), `turtle`
+    /// and `output`, the same triples in the syntax of `output_format`.
     #[pyo3(signature = (data, *, data_format = "turtle", data_base_iri = None,
         rule_sets = None, subclass_of_in_shapes_graph = false,
-        max_depth = 256, max_rule_iterations = 1000, max_inferred_triples = 1_000_000))]
+        max_depth = 256, max_rule_iterations = 1000, max_inferred_triples = 1_000_000, output_format = "turtle"))]
     #[allow(clippy::too_many_arguments)]
     fn infer<'py>(
         &self,
@@ -373,6 +426,7 @@ impl Shapes {
         max_depth: usize,
         max_rule_iterations: usize,
         max_inferred_triples: usize,
+        output_format: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options = engine_options(
             subclass_of_in_shapes_graph,
@@ -382,8 +436,9 @@ impl Shapes {
                 max_inferred_triples,
             },
         )?;
+        let output_format = format_of(output_format)?;
         let data = parse(py, "data", data, data_format, data_base_iri)?;
-        run_infer(py, &self.inner, &data, &options, rule_sets)
+        run_infer(py, &self.inner, &data, &options, rule_sets, output_format)
     }
 }
 
@@ -415,9 +470,10 @@ impl RuleSet {
 
     /// Evaluates the rule set on a data graph given as text, and returns
     /// the inferred triples: a dict with `triples` (dicts with `subject`,
-    /// `predicate` and `object`) and `turtle`.
+    /// `predicate` and `object`), `turtle` and `output`, the same triples in
+    /// the syntax of `output_format`.
     #[pyo3(signature = (data, *, data_format = "turtle", data_base_iri = None,
-        max_inferred_triples = 1_000_000))]
+        max_inferred_triples = 1_000_000, output_format = "turtle"))]
     fn infer<'py>(
         &self,
         py: Python<'py>,
@@ -425,9 +481,11 @@ impl RuleSet {
         data_format: &str,
         data_base_iri: Option<&str>,
         max_inferred_triples: usize,
+        output_format: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let output_format = format_of(output_format)?;
         let data = parse(py, "data", data, data_format, data_base_iri)?;
-        run_rules(py, &self.inner, &data, max_inferred_triples)
+        run_rules(py, &self.inner, &data, max_inferred_triples, output_format)
     }
 }
 
@@ -435,6 +493,7 @@ impl RuleSet {
 #[pyclass(module = "shacler", frozen)]
 struct Report {
     inner: ValidationReport,
+    output: String,
 }
 
 #[pymethods]
@@ -475,6 +534,18 @@ impl Report {
         self.inner.to_turtle()
     }
 
+    /// The report as a readable summary, one block per result.
+    fn to_text(&self) -> String {
+        self.inner.to_text()
+    }
+
+    /// The report graph in the syntax of the `output_format` argument of the
+    /// call that made it (Turtle by default).
+    #[getter]
+    fn output(&self) -> &str {
+        &self.output
+    }
+
     fn __len__(&self) -> usize {
         self.inner.results.len()
     }
@@ -496,7 +567,7 @@ impl Report {
     shapes_format = "turtle", shapes_base_iri = None,
     allow_severity = None, conformance_disallows = None,
     subclass_of_in_shapes_graph = false, details = true, default_messages = true,
-    max_depth = 256, max_rule_iterations = 1000, max_inferred_triples = 1_000_000))]
+    max_depth = 256, max_rule_iterations = 1000, max_inferred_triples = 1_000_000, output_format = "turtle"))]
 #[allow(clippy::too_many_arguments)]
 fn validate(
     py: Python<'_>,
@@ -514,6 +585,7 @@ fn validate(
     max_depth: usize,
     max_rule_iterations: usize,
     max_inferred_triples: usize,
+    output_format: &str,
 ) -> PyResult<Report> {
     let options = options(
         allow_severity,
@@ -528,19 +600,20 @@ fn validate(
         },
     )?;
     let compiled = compiled(py, shapes, shapes_format, shapes_base_iri)?;
+    let output_format = format_of(output_format)?;
     let data = parse(py, "data", data, data_format, data_base_iri)?;
-    run(py, &compiled, &data, &options)
+    run(py, &compiled, &data, &options, output_format)
 }
 
 /// Executes the inference rules of a shapes graph on a data graph and
-/// returns the inferred triples: a dict with `triples` and `turtle`.
+/// returns the inferred triples: a dict with `triples`, `turtle` and `output`.
 ///
 /// `data` is text. `shapes` is text or a compiled `Shapes` object.
 #[pyfunction]
 #[pyo3(signature = (data, shapes, *, data_format = "turtle", data_base_iri = None,
     shapes_format = "turtle", shapes_base_iri = None, rule_sets = None,
     subclass_of_in_shapes_graph = false,
-    max_depth = 256, max_rule_iterations = 1000, max_inferred_triples = 1_000_000))]
+    max_depth = 256, max_rule_iterations = 1000, max_inferred_triples = 1_000_000, output_format = "turtle"))]
 #[allow(clippy::too_many_arguments)]
 fn infer<'py>(
     py: Python<'py>,
@@ -555,6 +628,7 @@ fn infer<'py>(
     max_depth: usize,
     max_rule_iterations: usize,
     max_inferred_triples: usize,
+    output_format: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
     let options = engine_options(
         subclass_of_in_shapes_graph,
@@ -565,17 +639,19 @@ fn infer<'py>(
         },
     )?;
     let compiled = compiled(py, shapes, shapes_format, shapes_base_iri)?;
+    let output_format = format_of(output_format)?;
     let data = parse(py, "data", data, data_format, data_base_iri)?;
-    run_infer(py, &compiled, &data, &options, rule_sets)
+    run_infer(py, &compiled, &data, &options, rule_sets, output_format)
 }
 
 /// Evaluates a SPARQL-RL rule set on a data graph and returns the inferred
-/// triples: a dict with `triples` and `turtle`.
+/// triples: a dict with `triples`, `turtle` and `output`.
 ///
 /// `data` is text. `rules` is text or a `RuleSet` object.
 #[pyfunction]
 #[pyo3(signature = (data, rules, *, data_format = "turtle", data_base_iri = None,
-    rules_base_iri = None, max_inferred_triples = 1_000_000))]
+    rules_base_iri = None, max_inferred_triples = 1_000_000, output_format = "turtle"))]
+#[allow(clippy::too_many_arguments)]
 fn infer_rules<'py>(
     py: Python<'py>,
     data: &str,
@@ -584,10 +660,12 @@ fn infer_rules<'py>(
     data_base_iri: Option<&str>,
     rules_base_iri: Option<&str>,
     max_inferred_triples: usize,
+    output_format: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
     let rules = rule_set(py, rules, rules_base_iri)?;
+    let output_format = format_of(output_format)?;
     let data = parse(py, "data", data, data_format, data_base_iri)?;
-    run_rules(py, &rules, &data, max_inferred_triples)
+    run_rules(py, &rules, &data, max_inferred_triples, output_format)
 }
 
 #[pymodule(name = "shacler")]
@@ -598,6 +676,7 @@ fn shacler_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(validate, m)?)?;
     m.add_function(wrap_pyfunction!(infer, m)?)?;
     m.add_function(wrap_pyfunction!(infer_rules, m)?)?;
+    m.add_function(wrap_pyfunction!(check_syntax, m)?)?;
     m.add("ShaclFailure", m.py().get_type::<ShaclFailure>())?;
     m.add("ParseError", m.py().get_type::<ParseError>())?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;

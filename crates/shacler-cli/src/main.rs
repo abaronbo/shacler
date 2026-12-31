@@ -11,11 +11,11 @@ use std::path::{Path as FilePath, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use shacler::message::{display_iri, display_term};
+use shacler::message::display_term;
 use shacler::rdf::named;
 use shacler::srl::RuleSet;
 use shacler::vocab::sh;
-use shacler::{Graph, NamedNode, Options, Shapes, Term, ValidationReport, ValidationResult, io};
+use shacler::{Graph, NamedNode, Options, Shapes, io};
 
 #[derive(Parser)]
 #[command(name = "shacler", version, about = "A SHACL 1.2 validator")]
@@ -77,7 +77,9 @@ impl EngineArgs {
 
 #[derive(clap::Args)]
 struct InferArgs {
-    /// The data graph: a Turtle (.ttl) or N-Triples (.nt) file.
+    /// The data graph. The format follows the extension: .ttl (Turtle),
+    /// .nt (N-Triples), .trig, .jsonld or .json, .rdf, .owl or .xml (RDF/XML).
+    /// Anything else is read as Turtle.
     #[arg(short, long, value_name = "FILE")]
     data: PathBuf,
 
@@ -113,11 +115,26 @@ struct InferArgs {
 enum GraphFormat {
     Turtle,
     Ntriples,
+    Jsonld,
+    Rdfxml,
+}
+
+impl GraphFormat {
+    fn format(self) -> io::Format {
+        match self {
+            Self::Turtle => io::Format::Turtle,
+            Self::Ntriples => io::Format::NTriples,
+            Self::Jsonld => io::Format::JsonLd,
+            Self::Rdfxml => io::Format::RdfXml,
+        }
+    }
 }
 
 #[derive(clap::Args)]
 struct ValidateArgs {
-    /// The data graph: a Turtle (.ttl) or N-Triples (.nt) file.
+    /// The data graph. The format follows the extension: .ttl (Turtle),
+    /// .nt (N-Triples), .trig, .jsonld or .json, .rdf, .owl or .xml (RDF/XML).
+    /// Anything else is read as Turtle.
     #[arg(short, long, value_name = "FILE")]
     data: PathBuf,
 
@@ -248,10 +265,8 @@ fn infer(args: &InferArgs) -> Result<(), String> {
         .iter()
         .map(|(prefix, namespace)| (prefix.as_str(), namespace.as_str()))
         .collect();
-    match args.format {
-        GraphFormat::Turtle => print!("{}", io::to_turtle(&graph, &prefixes)),
-        GraphFormat::Ntriples => print!("{}", io::to_ntriples(&graph)),
-    }
+    let text = io::serialize(&graph, args.format.format(), &prefixes).map_err(|e| e.to_string())?;
+    print!("{text}");
     Ok(())
 }
 
@@ -278,7 +293,7 @@ fn validate(args: &ValidateArgs) -> Result<bool, String> {
     };
     let report = shacler::validate(&data, &shapes, &options).map_err(|f| f.to_string())?;
     match args.format {
-        Format::Text => print!("{}", text_report(&report)),
+        Format::Text => print!("{}", report.to_text()),
         Format::Turtle => print!("{}", report.to_turtle()),
         Format::Json => println!("{}", report.to_json()),
     }
@@ -287,13 +302,40 @@ fn validate(args: &ValidateArgs) -> Result<bool, String> {
 
 fn read_graph(path: &FilePath) -> Result<Graph, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let is_ntriples = path.extension().is_some_and(|e| e == "nt");
-    let graph = if is_ntriples {
-        io::parse_ntriples(&text)
-    } else {
-        io::parse_turtle(&text, base_iri(path).as_deref())
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let format = match io::Format::from_extension(extension) {
+        // These extensions are also used for Turtle files (an ontology
+        // editor may save Turtle as .owl), which used to be read as Turtle:
+        // the content decides.
+        Some(format)
+            if ["owl", "xml", "json"].contains(&extension.to_ascii_lowercase().as_str()) =>
+        {
+            sniff(&text, format)
+        }
+        Some(format) => format,
+        None => io::Format::Turtle,
     };
-    graph.map_err(|e| format!("{}: {e}", path.display()))
+    io::parse(&text, format, base_iri(path).as_deref())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `format` if the text starts the way a document in that format does
+/// (`<?xml`, `<rdf:`, `<!--` or `<!DOCTYPE` for RDF/XML, `{` or `[` for
+/// JSON-LD), Turtle otherwise.
+fn sniff(text: &str, format: io::Format) -> io::Format {
+    let start = text.trim_start_matches('\u{FEFF}').trim_start();
+    let looks_like = match format {
+        io::Format::RdfXml => ["<?xml", "<rdf:", "<!--", "<!DOCTYPE"]
+            .iter()
+            .any(|p| start.starts_with(p)),
+        io::Format::JsonLd => start.starts_with('{') || start.starts_with('['),
+        _ => true,
+    };
+    if looks_like {
+        format
+    } else {
+        io::Format::Turtle
+    }
 }
 
 /// A `file:` IRI for the path, so relative IRIs in the file resolve.
@@ -311,64 +353,4 @@ fn base_iri(path: &FilePath) -> Option<String> {
         }
     }
     Some(iri)
-}
-
-fn text_report(report: &ValidationReport) -> String {
-    let mut out = String::new();
-    let count = report.results.len();
-    let _ = writeln!(
-        out,
-        "Conforms: {} ({count} result{})",
-        report.conforms,
-        if count == 1 { "" } else { "s" }
-    );
-    for result in &report.results {
-        out.push('\n');
-        text_result(&mut out, result, 0);
-    }
-    out
-}
-
-/// One result, followed by the results that explain it, indented.
-fn text_result(out: &mut String, result: &ValidationResult, level: usize) {
-    let indent = "    ".repeat(level);
-    let severity = display_iri(result.severity.as_str());
-    let severity = severity.strip_prefix("sh:").unwrap_or(&severity);
-    let _ = write!(
-        out,
-        "{indent}{severity} at {}",
-        display_term(&result.focus_node)
-    );
-    if let Some(path) = &result.result_path {
-        let _ = write!(out, ", path {path}");
-    }
-    out.push('\n');
-    for message in &result.messages {
-        let _ = writeln!(out, "{indent}  {}", message.value());
-    }
-    if let Some(value) = &result.value {
-        let _ = writeln!(out, "{indent}  value:      {}", display_term(value));
-    }
-    let _ = writeln!(
-        out,
-        "{indent}  component:  {}",
-        display_iri(result.source_constraint_component.as_str())
-    );
-    // A blank-node label says nothing about an inline constraint or shape.
-    if let Some(constraint @ Term::NamedNode(_)) = &result.source_constraint {
-        let _ = writeln!(out, "{indent}  constraint: {}", display_term(constraint));
-    }
-    if result.source_shape.is_named_node() {
-        let _ = writeln!(
-            out,
-            "{indent}  shape:      {}",
-            display_term(&result.source_shape)
-        );
-    }
-    if !result.details.is_empty() {
-        let _ = writeln!(out, "{indent}  because:");
-        for detail in &result.details {
-            text_result(out, detail, level + 1);
-        }
-    }
 }

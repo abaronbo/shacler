@@ -3,6 +3,7 @@
 A SHACL 1.2 engine in Rust, usable as a Rust library, a command-line tool, a
 WebAssembly package for JavaScript, and a Python package. RDF parsing and
 SPARQL come from the [Oxigraph](https://github.com/oxigraph/oxigraph) crates.
+The source is at <https://github.com/abaronbo/shacler>.
 
 It covers these parts of SHACL 1.2 and passes all of their tests in the W3C
 test suite:
@@ -30,22 +31,28 @@ shacler validate --data examples/orders.ttl          # SHACL-SPARQL
 shacler validate --data examples/library.ttl         # node expressions
 shacler validate --data data.ttl --shapes shapes.ttl
 shacler validate --data data.ttl --shapes shapes.ttl --format text     # or json; Turtle is the default
+shacler validate --data data.jsonld --shapes shapes.rdf                # the format follows the extension
 shacler validate --data data.ttl --shapes shapes.ttl --allow-severity warning info
 
 shacler infer --data examples/family.ttl             # inference rules
-shacler infer --data data.ttl --shapes rules.ttl --format ntriples
+shacler infer --data data.ttl --shapes rules.ttl --format ntriples     # or jsonld, rdfxml
 shacler infer --data data.ttl --shapes rules.ttl --rule-set http://example.com/MyRules
 shacler infer --data data.ttl --shapes rules.ttl --with-data > entailed.ttl
 
 shacler infer --data examples/exposure.ttl --rules examples/exposure.srl   # SPARQL-RL
 ```
 
-Input is Turtle 1.2 (`.ttl`) or N-Triples 1.2 (`.nt`). Without `--shapes`, the
-data file is used as the shapes graph too. `--allow-severity` lists severities
+The input format follows the file extension: Turtle 1.2 (`.ttl`), N-Triples
+1.2 (`.nt`), TriG (`.trig`), JSON-LD (`.jsonld`, `.json`) or RDF/XML (`.rdf`,
+`.owl`, `.xml`); anything else is read as Turtle. A `.owl`, `.xml` or `.json`
+file that does not start like RDF/XML or JSON is read as Turtle too. TriG files are read as one
+graph, with the default graph and all named graphs merged. JSON-LD files
+cannot load remote contexts. Without `--shapes`, the data file is used as the
+shapes graph too. `--allow-severity` lists severities
 that are still reported but do not make the data non-conforming.
 
-`infer` prints the triples that the rules of the shapes graph infer, as Turtle
-or N-Triples; with `--with-data`, the data graph is printed with them.
+`infer` prints the triples that the rules of the shapes graph infer, as Turtle,
+N-Triples, JSON-LD or RDF/XML (`--format`); with `--with-data`, the data graph is printed with them.
 `--rule-set` can be repeated. `validate` executes rules as well if the shapes
 graph asks for it with `sh:entailment`, as `examples/family.ttl` does.
 
@@ -71,8 +78,14 @@ println!("conforms: {}", report.conforms);
 for result in &report.results {
     println!("{} {}", result.focus_node, result.messages[0].value());
 }
-println!("{}", report.to_turtle()); // or report.to_json()
+println!("{}", report.to_turtle()); // or report.to_json(), or report.to_text()
 ```
+
+`io::parse(text, format, base_iri)` reads Turtle, N-Triples, TriG, JSON-LD or
+RDF/XML (`io::Format`), and `io::serialize(&graph, format, prefixes)` writes
+them. TriG is read as one graph (all graphs merged) and written as the default
+graph. JSON-LD never loads remote contexts. `serialize` returns `Err` for a
+graph that the syntax cannot hold: JSON-LD has no RDF 1.2 triple terms.
 
 `Shapes::compile` does the work once; the result can validate any number of
 data graphs and can be shared between threads. `validate` returns `Err` for a
@@ -137,6 +150,7 @@ const report = validate(dataTurtle, shapesTurtle);
 report.conforms;                       // boolean
 report.results[0].focusNode.value;     // plain objects, see the .d.ts
 report.turtle;                         // the report as Turtle
+report.text;                           // the report as a readable summary
 
 const shapes = new Shapes(shapesTurtle);   // compile once
 shapes.validate(dataTurtle, { allowSeverity: ["warning"] });
@@ -150,9 +164,25 @@ const rules = new RuleSet(rulesText);  // parse once
 rules.infer(dataTurtle);
 ```
 
+Formats are `"turtle"` (the default), `"ntriples"`, `"trig"`, `"jsonld"` and
+`"rdfxml"`, for `format`, `dataFormat` and `shapesFormat`. The option
+`outputFormat` chooses the syntax of the `output` field, which every report and
+inferred result has next to `turtle`. `checkSyntax` parses a text and returns
+its triple count, or throws a `ShaclParseError` with no `source`:
+
+```js
+validate(dataJsonLd, shapesTurtle, { dataFormat: "jsonld", outputFormat: "rdfxml" }).output;
+checkSyntax(text, "trig", baseIri);    // { triples: 12 }
+```
+
+TriG is read as one graph, with all graphs merged. JSON-LD never loads remote
+contexts: a document that needs one is a syntax error. An `outputFormat` that
+cannot hold the result (JSON-LD and RDF 1.2 triple terms) throws a
+`ShaclFailure` of kind `unsupported`.
+
 Errors are thrown as `ShaclParseError` (bad input text) or `ShaclFailure`
 (validation or the rules could not be carried out), each with a `kind`. The
-module is about 5.2 MB, 1.3 MB gzipped; a little over half of that is the
+module is about 5.9 MB, 1.5 MB gzipped; a little over half of that is the
 SPARQL engine.
 
 ## Python
@@ -168,6 +198,8 @@ report = shacler.validate(data_turtle, shapes_turtle)
 report.conforms
 report.results[0]["messages"][0]["value"]
 report.to_turtle()
+report.to_text()                           # a readable summary
+report.output                              # the report in the output_format syntax
 
 shapes = shacler.Shapes(shapes_turtle)     # compile once
 shapes.validate(data_turtle, allow_severity=["warning"])
@@ -175,11 +207,22 @@ shapes.validate(data_turtle, allow_severity=["warning"])
 inferred = shacler.infer(data_turtle, shapes_turtle)   # or shapes.infer(data_turtle)
 inferred["triples"][0]["subject"]["value"]
 inferred["turtle"]
+inferred["output"]                         # in the output_format syntax
 
 shacler.infer_rules(data_turtle, rules_text)   # SPARQL-RL; the same kind of result
 rules = shacler.RuleSet(rules_text)            # parse once
 rules.infer(data_turtle)
+
+shacler.validate(data_jsonld, shapes_turtle, data_format="jsonld", output_format="rdfxml")
+shacler.check_syntax(text, "trig", base_iri)   # {"triples": 12}
 ```
+
+The formats are `"turtle"` (the default), `"ntriples"`, `"trig"`, `"jsonld"` and
+`"rdfxml"`, for `format`, `data_format`, `shapes_format` and `output_format`,
+as in JavaScript. TriG is read as one graph, with all graphs merged, and JSON-LD
+never loads remote contexts. `check_syntax` raises `ParseError` with `source`
+set to `None`. An `output_format` that cannot hold the result (JSON-LD and
+RDF 1.2 triple terms) raises `ShaclFailure` of kind `unsupported`.
 
 Errors are raised as `shacler.ParseError` (a `ValueError`) or
 `shacler.ShaclFailure`. Validation and inference release the GIL.
