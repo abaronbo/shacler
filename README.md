@@ -14,7 +14,7 @@ test suite:
 | Node expressions | 284 / 284 |
 | Inference rules | 48 / 48 |
 | UI ordering | 4 / 4 |
-| SPARQL-RL | 367 / 367 |
+| SPARQL-RL | 394 / 394 |
 
 Not implemented: custom targets (`sh:target`), the optional "Dynamic SHACL"
 dialect, and entailment regimes other than the rules of the shapes graph.
