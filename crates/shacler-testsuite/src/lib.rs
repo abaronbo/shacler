@@ -768,8 +768,7 @@ pub fn earl(runs: &[TestRun], date: &str) -> String {
     out.push_str("@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\n");
     let _ = writeln!(
         out,
-        "<{SUBJECT}> a doap:Project, earl:Software, earl:TestSubject ;\n  doap:name \"Shacler {}\" ;\n  doap:description \"{DESCRIPTION}\" ;\n  doap:programming-language \"Rust\" ;\n  doap:repository <{SUBJECT}> ;\n  doap:developer <{DEVELOPER}> .\n",
-        env!("CARGO_PKG_VERSION")
+        "<{SUBJECT}> a doap:Project, earl:Software, earl:TestSubject ;\n  doap:name \"Shacler\" ;\n  doap:description \"{DESCRIPTION}\" ;\n  doap:programming-language \"Rust\" ;\n  doap:repository <{SUBJECT}> ;\n  doap:developer <{DEVELOPER}> .\n"
     );
     for run in runs {
         let outcome = match run.outcome {
