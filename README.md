@@ -1,4 +1,4 @@
-# shacler
+# Shacler
 
 A SHACL 1.2 engine in Rust, usable as a Rust library, a command-line tool, a
 WebAssembly package for JavaScript, and a Python package. RDF parsing and
