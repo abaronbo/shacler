@@ -302,13 +302,40 @@ fn validate(args: &ValidateArgs) -> Result<bool, String> {
 
 fn read_graph(path: &FilePath) -> Result<Graph, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let format = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .and_then(io::Format::from_extension)
-        .unwrap_or(io::Format::Turtle);
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let format = match io::Format::from_extension(extension) {
+        // These extensions are also used for Turtle files (an ontology
+        // editor may save Turtle as .owl), which used to be read as Turtle:
+        // the content decides.
+        Some(format)
+            if ["owl", "xml", "json"].contains(&extension.to_ascii_lowercase().as_str()) =>
+        {
+            sniff(&text, format)
+        }
+        Some(format) => format,
+        None => io::Format::Turtle,
+    };
     io::parse(&text, format, base_iri(path).as_deref())
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `format` if the text starts the way a document in that format does
+/// (`<?xml`, `<rdf:`, `<!--` or `<!DOCTYPE` for RDF/XML, `{` or `[` for
+/// JSON-LD), Turtle otherwise.
+fn sniff(text: &str, format: io::Format) -> io::Format {
+    let start = text.trim_start_matches('\u{FEFF}').trim_start();
+    let looks_like = match format {
+        io::Format::RdfXml => ["<?xml", "<rdf:", "<!--", "<!DOCTYPE"]
+            .iter()
+            .any(|p| start.starts_with(p)),
+        io::Format::JsonLd => start.starts_with('{') || start.starts_with('['),
+        _ => true,
+    };
+    if looks_like {
+        format
+    } else {
+        io::Format::Turtle
+    }
 }
 
 /// A `file:` IRI for the path, so relative IRIs in the file resolve.

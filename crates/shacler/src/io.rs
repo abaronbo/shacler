@@ -235,6 +235,7 @@ pub fn serialize(
             }
             let mut writer = serializer.for_writer(Vec::new());
             for triple in sorted(graph) {
+                xml_writable(&triple)?;
                 writer
                     .serialize_triple(&triple)
                     .map_err(|e| failed(format, e))?;
@@ -242,6 +243,52 @@ pub fn serialize(
             finish(format, writer.finish())
         }
     }
+}
+
+/// RDF/XML writes each predicate as an element name: a namespace plus a
+/// local name, which must be a non-empty XML name. The writer does not check
+/// this and would write a document that no parser reads, so check first,
+/// also in the triple terms that are objects.
+fn xml_writable(triple: &Triple) -> Result<(), SerializeError> {
+    let predicate = triple.predicate.as_str();
+    if xml_local_name(predicate).is_empty() {
+        return Err(SerializeError(format!(
+            "cannot write this graph as {}: the predicate <{predicate}> does not end in an XML name",
+            Format::RdfXml
+        )));
+    }
+    match &triple.object {
+        crate::rdf::Term::Triple(inner) => xml_writable(inner),
+        _ => Ok(()),
+    }
+}
+
+/// The local name the RDF/XML writer splits off an IRI: the longest suffix
+/// that is an XML name without `:` (the same rule as `oxrdfxml`).
+fn xml_local_name(iri: &str) -> &str {
+    let Some(base) = iri.rfind(|c| !is_xml_name_char(c) || c == ':') else {
+        return "";
+    };
+    match iri[base..].find(|c| is_xml_name_start_char(c) && c != ':') {
+        Some(start) => &iri[base + start..],
+        None => "",
+    }
+}
+
+/// `NameStartChar` of XML 1.0, fifth edition.
+fn is_xml_name_start_char(c: char) -> bool {
+    matches!(c,
+        ':' | 'A'..='Z' | '_' | 'a'..='z'
+        | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}'
+        | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}'
+        | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}'
+        | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
+}
+
+/// `NameChar` of XML 1.0, fifth edition.
+fn is_xml_name_char(c: char) -> bool {
+    is_xml_name_start_char(c)
+        || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
 }
 
 fn sorted(graph: &Graph) -> Vec<Triple> {
@@ -428,5 +475,31 @@ mod tests {
         // The JSON-LD writer has no RDF 1.2 support: an error, not a panic.
         let error = serialize(&graph, Format::JsonLd, PREFIXES).unwrap_err();
         assert!(error.to_string().contains("jsonld"), "{error}");
+    }
+
+    #[test]
+    fn rdfxml_refuses_predicates_without_an_xml_local_name() {
+        for predicate in [
+            "http://example.com/1",
+            "urn:isbn:978",
+            "http://example.com/",
+        ] {
+            let text = format!("<http://example.com/a> <{predicate}> <http://example.com/b> .");
+            let graph = parse_ntriples(&text).unwrap();
+            let error = serialize(&graph, Format::RdfXml, PREFIXES).unwrap_err();
+            assert!(error.to_string().contains(predicate), "{error}");
+        }
+        // Also inside a triple term.
+        let text = "<http://example.com/a> <http://example.com/said> <<( <http://example.com/b> <http://example.com/2> <http://example.com/c> )>> .";
+        let graph = parse_ntriples(text).unwrap();
+        assert!(serialize(&graph, Format::RdfXml, PREFIXES).is_err());
+        // A predicate that does end in a name is written and reads back.
+        let text = "<http://example.com/a> <http://example.com/p1> <http://example.com/b> .";
+        let graph = parse_ntriples(text).unwrap();
+        let written = serialize(&graph, Format::RdfXml, PREFIXES).unwrap();
+        assert_eq!(
+            ground(&parse(&written, Format::RdfXml, None).unwrap()),
+            ground(&graph)
+        );
     }
 }

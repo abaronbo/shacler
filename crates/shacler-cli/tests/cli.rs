@@ -367,3 +367,25 @@ fn the_input_format_follows_the_extension_and_infer_writes_json_ld_and_rdf_xml()
         assert_eq!(inferred.len(), 12, "{name}");
     }
 }
+
+#[test]
+fn turtle_saved_as_owl_xml_or_json_is_still_read_as_turtle() {
+    let family = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/family.ttl");
+    let text = std::fs::read_to_string(family).unwrap();
+    let dir = std::env::temp_dir().join(format!("shacler-sniff-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for extension in ["owl", "xml", "json"] {
+        let file = dir.join(format!("family.{extension}"));
+        std::fs::write(&file, &text).unwrap();
+        let output = run(&[
+            "infer",
+            "--data",
+            file.to_str().unwrap(),
+            "--format",
+            "ntriples",
+        ]);
+        assert_eq!(output.status.code(), Some(0), ".{extension}");
+        assert_eq!(stdout(&output).lines().count(), 12, ".{extension}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

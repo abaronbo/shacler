@@ -44,7 +44,8 @@ shacler infer --data examples/exposure.ttl --rules examples/exposure.srl   # SPA
 
 The input format follows the file extension: Turtle 1.2 (`.ttl`), N-Triples
 1.2 (`.nt`), TriG (`.trig`), JSON-LD (`.jsonld`, `.json`) or RDF/XML (`.rdf`,
-`.owl`, `.xml`); anything else is read as Turtle. TriG files are read as one
+`.owl`, `.xml`); anything else is read as Turtle. A `.owl`, `.xml` or `.json`
+file that does not start like RDF/XML or JSON is read as Turtle too. TriG files are read as one
 graph, with the default graph and all named graphs merged. JSON-LD files
 cannot load remote contexts. Without `--shapes`, the data file is used as the
 shapes graph too. `--allow-severity` lists severities
