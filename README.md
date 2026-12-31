@@ -5,6 +5,10 @@ WebAssembly package for JavaScript, and a Python package. RDF parsing and
 SPARQL come from the [Oxigraph](https://github.com/oxigraph/oxigraph) crates.
 The source is at <https://github.com/abaronbo/shacler>.
 
+To try it without installing anything, [SHACL Lab](https://abaronbo.github.io/shacl-lab/)
+([source](https://github.com/abaronbo/shacl-lab)) is a browser playground that
+runs the WebAssembly package.
+
 It covers these parts of SHACL 1.2 and passes all of their tests in the W3C
 test suite:
 
