@@ -439,9 +439,9 @@ fn run_eval_order(loader: &mut Loader, test: &TestCase) -> Outcome {
         Some(Term::NamedNode(context)) => match context.as_str() {
             sht::PRESENTATION_ORDER => selector(sht::NODE_SHAPE)
                 .map(|node_shape| shacler::ui::presentation_order(&shapes, &node_shape)),
-            sht::ROLE_PRECEDENCE => selector(sht::NODE_SHAPE).and_then(|node_shape| {
+            sht::ROLE_SELECTION => selector(sht::NODE_SHAPE).and_then(|node_shape| {
                 let role = selector(sht::PROPERTY_ROLE)?;
-                Ok(properties(shacler::ui::role_precedence(
+                Ok(properties(shacler::ui::properties_with_role(
                     &shapes,
                     &node_shape,
                     &role,

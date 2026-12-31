@@ -363,12 +363,10 @@ impl Parser<'_> {
             }
         }
         self.expect_symbol("{")?;
-        // A group pattern only sees the group keys, so a blank node label in
-        // it is not the one of the same name outside.
-        let outer = std::mem::take(&mut blanks.labels);
-        let pattern = self.elements(Sequence::Group, blanks);
-        blanks.labels = outer;
-        let pattern = pattern?;
+        // A blank node label means the same blank node in the whole body,
+        // group pattern included, so that well-formedness can reject a label
+        // that is used both inside and outside the group.
+        let pattern = self.elements(Sequence::Group, blanks)?;
         self.expect_symbol("}")?;
         self.expect_symbol("[")?;
         let mut aggregates = Vec::new();

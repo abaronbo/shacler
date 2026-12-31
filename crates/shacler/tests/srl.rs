@@ -559,14 +559,11 @@ fn a_rule_is_evaluated_again_when_what_it_reads_changes() {
 
 #[test]
 fn a_group_pattern_sees_the_group_keys_and_nothing_else() {
-    // The blank node label of the group pattern is not the one outside, so
-    // the count is over all values of :q, for every solution.
+    // A blank node label used both outside and inside the group pattern is
+    // in two triple pattern blocks, which a well-formed rule does not allow.
     assert_eq!(
-        inferred(
-            "RULE { ?s :n ?n } WHERE { ?s :p _:v GROUP { ?x :q _:v } [ ?n := COUNT(*) ] }",
-            ":a :p 1 . :b :q 1 , 2 , 3 ."
-        ),
-        lines(":a :n 3 .")
+        error_kind("RULE { ?s :n ?n } WHERE { ?s :p _:v GROUP { ?x :q _:v } [ ?n := COUNT(*) ] }"),
+        ErrorKind::NotWellFormed
     );
     // A key that has a value restricts the pattern to it.
     assert_eq!(

@@ -119,7 +119,7 @@ syntax error (with line and column), a rule is not well-formed, or the rules
 cannot be stratified.
 
 The orderings of SHACL UI are functions of the shapes graph in the module
-`shacler::ui`: `presentation_order`, `role_precedence` and `table_columns`.
+`shacler::ui`: `presentation_order`, `properties_with_role` and `table_columns`.
 
 ## JavaScript (WebAssembly)
 

@@ -39,7 +39,7 @@ pub mod sht {
     pub const EVAL_ORDER: &str = "http://www.w3.org/ns/shacl-test#EvalOrder";
     pub const ORDERING_CONTEXT: &str = "http://www.w3.org/ns/shacl-test#orderingContext";
     pub const PRESENTATION_ORDER: &str = "http://www.w3.org/ns/shacl-test#PresentationOrder";
-    pub const ROLE_PRECEDENCE: &str = "http://www.w3.org/ns/shacl-test#RolePrecedence";
+    pub const ROLE_SELECTION: &str = "http://www.w3.org/ns/shacl-test#RoleSelection";
     pub const TABLE_COLUMN_ORDER: &str = "http://www.w3.org/ns/shacl-test#TableColumnOrder";
     pub const NODE_SHAPE: &str = "http://www.w3.org/ns/shacl-test#nodeShape";
     pub const PROPERTY_SHAPE: &str = "http://www.w3.org/ns/shacl-test#propertyShape";

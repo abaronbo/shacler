@@ -1,7 +1,7 @@
 //! The orderings that SHACL 1.2 UI defines over a shapes graph: the order
 //! in which the property shapes and property groups of a node shape are
-//! presented, the precedence of the property shapes that have a property
-//! role, and the columns of a table viewer.
+//! presented, the property shapes that have a property role, and the
+//! columns of a table viewer.
 //!
 //! These are functions of the shapes graph alone. Nothing is validated and
 //! no data graph is read, so `shui:hidden`, which depends on the node that
@@ -189,62 +189,24 @@ fn sequence(
         .collect()
 }
 
-/// The property shapes of a node shape that have a property role, in their
-/// order of precedence for that role.
+/// The property shapes of a node shape that have a property role: those
+/// with the role as a value of `shui:propertyRole`.
 ///
-/// A property shape has the role through a qualified annotation, a value of
-/// `shui:propertyRole` that itself has the role as its `shui:propertyRole`
-/// together with a `sh:order`, or directly, with the role as the value of
-/// `shui:propertyRole`. A direct annotation whose triple has a reifier with
-/// a `sh:order` counts as qualified. The shapes with a qualified annotation
-/// come first, in ascending order of the `sh:order` of the annotation; the
-/// shapes with a direct annotation follow.
-pub fn role_precedence(shapes: &Graph, node_shape: &Term, role: &Term) -> Vec<Term> {
-    let role_property = named(shui::PROPERTY_ROLE);
-    let mut qualified: Vec<(Option<Term>, Term)> = Vec::new();
-    let mut direct: Vec<(Option<Term>, Term)> = Vec::new();
+/// Which of several shapes with the same role takes precedence is left to
+/// the implementation. Here they are in ascending `sh:order` of the property
+/// shape, then by identifier, as in a presentation order without groups.
+pub fn properties_with_role(shapes: &Graph, node_shape: &Term, role: &Term) -> Vec<Term> {
     let properties: TermSet = shapes
         .objects(node_shape, sh::PROPERTY)
         .into_iter()
+        .filter(|property| shapes.contains(property, shui::PROPERTY_ROLE, role))
         .collect();
-    for property in properties {
-        // The orders of the annotations that give this shape the role.
-        let mut orders: Vec<Option<Term>> = Vec::new();
-        let mut is_direct = false;
-        for value in shapes.objects(&property, shui::PROPERTY_ROLE) {
-            if value == *role {
-                let annotated: Vec<Term> = shapes
-                    .reifiers(&property, &role_property, &value)
-                    .iter()
-                    .filter_map(|reifier| order_of(shapes, reifier))
-                    .collect();
-                if annotated.is_empty() {
-                    is_direct = true;
-                } else {
-                    orders.extend(annotated.into_iter().map(Some));
-                }
-            } else if shapes.contains(&value, shui::PROPERTY_ROLE, role) {
-                orders.push(order_of(shapes, &value));
-            }
-        }
-        // With several annotations, the one that puts the shape first counts.
-        let best = orders
-            .into_iter()
-            .map(|order| (order, property.clone()))
-            .min_by(by_order);
-        match best {
-            Some(entry) => qualified.push(entry),
-            None if is_direct => direct.push((None, property)),
-            None => {}
-        }
-    }
-    qualified.sort_by(by_order);
-    direct.sort_by(by_order);
-    qualified
+    let mut ordered: Vec<(Option<Term>, Term)> = properties
         .into_iter()
-        .chain(direct)
-        .map(|(_, property)| property)
-        .collect()
+        .map(|property| (order_of(shapes, &property), property))
+        .collect();
+    ordered.sort_by(by_order);
+    ordered.into_iter().map(|(_, property)| property).collect()
 }
 
 /// The columns of a table viewer (`shui:ValueTableViewer`): the property

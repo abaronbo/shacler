@@ -13,6 +13,7 @@ type Variables = BTreeSet<String>;
 /// The first well-formedness condition a rule breaks, if any.
 pub(super) fn well_formed(rule: &Rule) -> Result<(), String> {
     let (in_scope, _) = sequence(&rule.body, Variables::new(), Variables::new())?;
+    localized_blank_nodes(&rule.body, &mut HashMap::new(), &mut 0)?;
     for template in &rule.head {
         for name in template.variables() {
             if !in_scope.contains(name) {
@@ -20,6 +21,49 @@ pub(super) fn well_formed(rule: &Rule) -> Result<(), String> {
                     "the variable ?{name} of the head has no value: it is not set by a triple pattern, a SET or a GROUP of the body"
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Checks that no blank node occurs in more than one triple pattern block:
+/// a maximal run of adjacent triple patterns. The blocks are those of
+/// `tpBlocks` in the section "Use of Blank Nodes", numbered left to right
+/// through `blocks`, those inside a NOT or a GROUP included; `block_of` is
+/// the block in which each blank node was first seen.
+fn localized_blank_nodes(
+    elements: &[Element],
+    block_of: &mut HashMap<usize, usize>,
+    blocks: &mut usize,
+) -> Result<(), String> {
+    let mut in_block = false;
+    for element in elements {
+        match element {
+            Element::Triple(pattern) => {
+                if !in_block {
+                    *blocks += 1;
+                    in_block = true;
+                }
+                let block = *blocks;
+                let mut shared = false;
+                pattern.visit(&mut |node| {
+                    if let Node::Blank(id) = node {
+                        shared |= *block_of.entry(*id).or_insert(block) != block;
+                    }
+                });
+                if shared {
+                    return Err("a blank node is used in more than one block of triple patterns: a FILTER, SET, NOT or GROUP ends a block, and a NOT or GROUP has blocks of its own; use a variable instead".to_owned());
+                }
+            }
+            Element::Not { inner, .. } => {
+                in_block = false;
+                localized_blank_nodes(inner, block_of, blocks)?;
+            }
+            Element::Group { pattern, .. } => {
+                in_block = false;
+                localized_blank_nodes(pattern, block_of, blocks)?;
+            }
+            Element::Filter(_) | Element::Set { .. } => in_block = false,
         }
     }
     Ok(())

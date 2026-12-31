@@ -2,7 +2,7 @@
 //! missing orders, the default order, and the forms of a role annotation.
 
 use shacler::rdf::named;
-use shacler::ui::{Entry, presentation_order, role_precedence, table_columns};
+use shacler::ui::{Entry, presentation_order, properties_with_role, table_columns};
 use shacler::{Graph, Term, io};
 
 const PREFIXES: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> .
@@ -96,27 +96,35 @@ fn groups_in_a_parent_cycle_are_top_level() {
 }
 
 #[test]
-fn a_role_is_given_by_a_qualified_or_a_direct_annotation() {
-    let shapes = "ex:S sh:property ex:direct , ex:late , ex:early , ex:annotated , ex:unordered , ex:other .
-        ex:direct sh:path ex:p1 ; sh:order -5 ; shui:propertyRole shui:LabelRole .
-        ex:late sh:path ex:p2 ; shui:propertyRole [ shui:propertyRole shui:LabelRole ; sh:order 2 ] .
-        ex:early sh:path ex:p3 ; shui:propertyRole [ shui:propertyRole shui:LabelRole ; sh:order 0 ] ,
-            [ shui:propertyRole shui:LabelRole ; sh:order 9 ] .
-        ex:annotated sh:path ex:p4 ; shui:propertyRole shui:LabelRole {| sh:order 1.5 |} .
-        ex:unordered sh:path ex:p5 ; shui:propertyRole [ shui:propertyRole shui:LabelRole ] .
-        ex:other sh:path ex:p6 ; shui:propertyRole shui:IconRole , [ shui:propertyRole shui:IconRole ; sh:order 0 ] .";
+fn a_role_is_given_by_a_shui_property_role_annotation() {
+    // The removed qualified annotation, a resource with a role and an
+    // sh:order, no longer gives a role; neither does a path of rdfs:label.
+    let shapes = "ex:S sh:property ex:late , ex:early , ex:unordered , ex:qualified , ex:plain , ex:other .
+        ex:late sh:path ex:p1 ; sh:order 2 ; shui:propertyRole shui:LabelRole .
+        ex:early sh:path ex:p2 ; sh:order -5 ; shui:propertyRole shui:LabelRole , shui:IconRole .
+        ex:unordered sh:path ex:p3 ; shui:propertyRole shui:LabelRole .
+        ex:qualified sh:path ex:p4 ; shui:propertyRole [ shui:propertyRole shui:LabelRole ; sh:order 0 ] .
+        ex:plain sh:path <http://www.w3.org/2000/01/rdf-schema#label> ; sh:order 0 .
+        ex:other sh:path ex:p6 ; shui:propertyRole shui:IconRole .
+        ex:T sh:property ex:late .";
     let graph = graph(shapes);
     let role =
         |local: &str| -> Term { named(&format!("http://www.w3.org/ns/shacl-ui/{local}")).into() };
+    // In ascending sh:order of the property shape; without one, last.
     assert_eq!(
-        names(&role_precedence(&graph, &ex("S"), &role("LabelRole"))),
-        "<early> <annotated> <late> <unordered> <direct>"
+        names(&properties_with_role(&graph, &ex("S"), &role("LabelRole"))),
+        "<early> <late> <unordered>"
     );
     assert_eq!(
-        names(&role_precedence(&graph, &ex("S"), &role("IconRole"))),
-        "<other>"
+        names(&properties_with_role(&graph, &ex("S"), &role("IconRole"))),
+        "<early> <other>"
     );
-    assert!(role_precedence(&graph, &ex("S"), &role("DescriptionRole")).is_empty());
+    assert!(properties_with_role(&graph, &ex("S"), &role("DescriptionRole")).is_empty());
+    // Only the property shapes of the node shape asked about.
+    assert_eq!(
+        names(&properties_with_role(&graph, &ex("T"), &role("LabelRole"))),
+        "<late>"
+    );
 }
 
 #[test]
